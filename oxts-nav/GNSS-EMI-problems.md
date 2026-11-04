@@ -1,7 +1,9 @@
 # GNSS EMI problems — working notes
 
-Status: **parked until the chimney base station is installed**, as of
-2026-10-09 (Fri). Current conclusion (see "Summary, 2026-10-08" near
+Status: **local base station live since 2026-11-04** (GnssBase, on the
+chimney; see the 2026-11-04 section at the end). The deciding test is
+evening loops in the sidereal window that matches the earlier OXTS1
+evenings. Conclusion before the base (see "Summary, 2026-10-08" near
 the end): the 38 km baseline is the main factor, and a poor local GNSS
 environment (point 2, evenings) is the trigger. Motors, wifi, the
 Navimow radio, direction of travel, u-blox firmware and the ultrasonic
@@ -458,11 +460,101 @@ clears them. Helix antennas, OXTS1, HPG 1.50.
   rejection dragging the INS heading): compare the raw GNSS heading in
   the `.rd` files with the path's direction.
 
+## 2026-10-10: G5ANT on a ground plane (static)
+
+G5ANT taped onto a metal ground plane, in the usual primary position
+(within mm); single antenna; `mobile.gap` set to the G5ANT values
+(0.100 / 0.117 / 0.366), nothing else changed (helix config saved first
+as "261010_0932 helix, before G5ANT ground-plane test"). Usual spot,
+09:31–09:58, 10 single-antenna resets, `!set init hea 337`.
+
+- 9 good cycles: altitude SD **6.3 cm**, range 21 cm, median 168.750 m;
+  3 more than 4 cm out (−7.6, +11.2, +13.6 cm). The helix on Friday
+  evening: 0.9 cm SD, 3 cm range, none. Different time of day, but the
+  ground plane didn't bring the G5ANT near the helix.
+- Cycle 7 isn't an RTK failure: the INS took its position (nav mode 3)
+  2 s after the source went Integer, at 182.5 m (~14 m high, so not an
+  RTK fix), and then never accepted the right one (filtered innovations
+  frozen). OxTS (email): while stationary the firmware ignores
+  positions unless they're close to the INS, because in cities
+  stationary GNSS errors aren't white. That's the stuck state; the
+  `-stat_*` settings are for heading lock, not this. Static tests
+  measure exactly the case OxTS treats specially; driving is what
+  matters.
+- **Driven after all, 10:13–10:33** (Boresight loop anticlockwise x8,
+  single antenna): **0 holds, 0 rejections**, Integer throughout;
+  filtered position innovations up to 3.9 (11% of records > 1.0).
+  Matches Thursday morning's helix loops at the same sidereal time
+  (0 holds in 18): not worse, but mornings are clean anyway.
+- Then clockwise x8 (10:36–10:56) and anticlockwise x8 (11:02–11:22):
+  again **0 holds, 0 rejections**, Integer throughout, 29–32 satellites,
+  filtered innovations up to 2.6. **24 loops, all clean**, over
+  10:13–11:22.
+
+**Next: u-blox dynamic model.** OxTS's u-blox setup (`_pri/_sec.cfg`,
+same in HPG 1.13 and 1.50) sets `CFG-NAVSPG-DYNMODEL` = 8 (airborne
+< 4 g), `INFIL_MINELEV` 10°, `INFIL_MINCNO` 10 dBHz, `DGNSSMODE` 3. Try
+11 (robotic lawn mower; check it's in HPG 1.50) and maybe 3
+(pedestrian), via a `mobile.cfg` UBX passthrough at start-up:
+`-x>gps1: B5 62 06 8A 09 00 00 01 00 00 21 00 11 20 0B F7 54` (VALSET,
+RAM, model 11). Risk (Ben, from OxTS): the dynamic model also changes
+the receiver's velocity filtering/timing, so velocity innovations may
+rise and heading get worse. So: on the dual helix; add `InnVelX/Y/Z`,
+`InnHeading`, `InnPitch` to `decoded_log_fields` first; static tests
+single-antenna (`reset_cycle.py` rotating the cfg variants), driving
+loops alternating models in the evening window. Raising `INFIL_MINCNO`
+(to drop weak, often reflected signals) is a second knob.
+
+**Dynamic model, static (2026-10-10, G5ANT on ground plane, single
+antenna, 11:59–12:49).** Model 11 (lawn mower) is **rejected** by HPG 1.50
+(UBX-ACK-NAK to the VALSET on both receivers; VALGET still reported 8),
+found by scanning the `.rd` files for ACK/NAK and the VALGET reply. Then
+20 cycles alternating 8 and 3 (pedestrian), each cycle's model confirmed
+in its `.rd`:
+
+| Model | Good cycles | Alt SD | Range | Off its neighbours (rms / worst) | Failures |
+|---|---|---|---|---|---|
+| 8 (airborne < 4 g) | 9 | 10.2 cm | 30 cm | 4.4 / 7.0 cm | 1 (13 m high) |
+| 3 (pedestrian) | 8 | 11.5 cm | 34 cm | 5.1 / 11.5 cm | 2 (never accepted) |
+
+A slow drift (~25–30 cm over the run, both models alike) dominates the
+plain SD; comparing each cycle with its neighbours (the other model)
+removes it. No sign that model 3 is better; not driven. `mobile.cfg`
+restored afterwards.
+
+**Evening drive (2026-10-10, G5ANT on ground plane, single antenna,
+model 8).** Reset at ~18:20, `!set init hea 345` after 10 s of Integer.
+Boresight loop anticlockwise x8 (18:25–18:45): **0 holds**, 1 loop with
+rejections (peak 10). Clockwise x8 (18:51–19:12): **1 hold** (19:10:31,
+near point 2, last loop, peak 16 rejections). **1 hold in 16 loops**,
+against the helix's (dual antenna) 7 in 16 at the matching sidereal
+window on Friday (one-sided Fisher p ≈ 0.02). Not yet clean evidence
+for the ground plane: a different day's ionosphere, and single against
+dual antenna. Next comparison: the helix in single-antenna mode at a
+matching evening time.
+
+**Reset-test method: wrong positions straight after Integer
+(2026-10-10).** Several single-antenna cycles start ~13–14 m high: this
+morning's cycle 7 (182.5 m, never accepted the right fix) and the
+model 8/3 run's cycle 7 (181.7 m, *accepted*: innovations ~0.2, AltAcc
+2 cm, u-blox Integer, 16 satellites). In both, the INS took the
+position (nav mode 3) within ~2 s of the source going Integer, ~10 s
+before `reset_cycle.py` sent `!set init hea`. The same ~13 m both times
+looks like something systematic in the first seconds after a reset
+(e.g. base-station information not yet complete), not an ambiguity
+error. Ben's suggestion for the tool: wait ~10 s of steady u-blox
+Integer before sending the heading command. Caveat: the INS already
+takes position in mode 3 before the heading command, so a wait may not
+be enough on its own; check whether it is. What we really want is the
+GNSS position on its own, without the INS in the way, and NCOM doesn't
+give us that (the `.rd` files do).
+
 Waiting for the chimney base station. Experiments still to do:
 
 - **Wheelspeed aiding**: get it working, so the INS holds position
   better when GNSS goes wrong.
-- **G5ANT on a ground plane**, single antenna (a ground plane under the
+- **G5ANT on a ground plane** (done 2026-10-10, see above; the patch
+  antennas are now the fitted pair), single antenna (a ground plane under the
   helixes isn't practical, and they're designed to do without one). A
   ground plane cuts reflections from below, which fits a
   tracking-loop disturbance at point 2. The G5ANT without one was much
@@ -473,3 +565,91 @@ Waiting for the chimney base station. Experiments still to do:
   against the helix in single-antenna mode too, at a matching
   (sidereal) evening time, so neither the antenna mode nor the sky is
   what changes.
+
+## 2026-11-04: local base station (GnssBase) live
+
+**The base.** GnssBase (separate repo `s7711/GnssBase`): Pi Zero W +
+ArduSimple ZED-F9P (HPG 1.51), tripleband antenna on the chimney with
+20 m of RG58, serving RTCM 3 (1074/1084/1094/1124 at 1 Hz, 1005 and 1230
+every 10 s) from its own NTRIP caster on the home network, mountpoint
+`GNSSBASE`. Its position came from **45 h of RTK on OXTS1** (163,402
+epochs, all fixed; SD E 1.3 / N 1.9 / U 3.2 cm), so the robot's frame
+(maps, markers, paths) stays the one OXTS1 gave.
+
+**xNAV changes** (saved first as "261104_1135 OXTS1, before GnssBase";
+upload that to go back to OXTS1):
+
+- `mobile.cfg` NTRIP: caster = GnssBase's IP address (the xNAV
+  couldn't resolve `gnssbase.home`, so "unable to resolve IP"; its DNS
+  goes through amundsen's shared connection), port 2101, mountpoint
+  `GNSSBASE`, user `gr6` (the caster accepts any login). The OxTS
+  client asks for the source table, then the stream, as RTK2go said.
+  It appears at the caster as amundsen's home-network address (NAT).
+  GnssBase's address is DHCP for now; a static address on the Pi
+  (outside the BT Hub's DHCP range) is to do.
+- `mobile.cfg` baseline: the helix line (`-blength0.368_0.02`) was
+  still active from before 2026-10-10, unnoticed while the secondary
+  was unplugged for single-antenna tests. Swapped to the patch pair's
+  `-blength0.196_0.02`. `mobile.att` still holds the helix pair's
+  angles; with 5° in `mobile.ata` the xNAV estimates the patch pair's
+  own (save them once settled).
+- `comment.txt`: "Helix antennas" corrected to "Patch antennas", plus a
+  line for the base change.
+
+Start-up on the local base: RTK Integer and Gx Integer heading within
+a couple of minutes, NorthAcc 7 mm, AltAcc 13 mm.
+
+**Marker check** (marker taken out of the map while measuring, so no
+GAD from it, then put back; position from the Add Marker "grab"
+repeated about once a second):
+
+| Marker | Range | Now minus map N / E / U (cm) |
+|---|---|---|
+| #10 | close | +0.9 / +3.6 / +0.6 |
+| #10 | 2.66 m | +8.6 / +8.0 / +1.6 |
+| #12 (water butt) | 0.66 m, Gx Float heading | +5.1 / +5.2 / +2.2 |
+| #12 | 1.61 m, better GNSS spot | −7.1 / −3.8 / +2.9 |
+
+The differences change with stop and range, so they're camera and
+multipath, not a frame shift (the bore-sight is still uncalibrated;
+about 10 cm at 2–3 m is expected). The two #12 stops average about 1 cm
+horizontally. Height reads 1–3 cm high every time: a small vertical
+offset or a camera tilt bias, not settled. A direct check, if ever
+wanted: park at one spot and average the xNAV's position on GNSSBASE,
+then on OXTS1. Also found: **#11 was 28 cm south and 14 cm east of #10**,
+on the wrong side of the post. It isn't surveyed; it's #10's other face.
+Moved to 2 cm north of #10, heading +180°, pitch and roll sign-flipped
+(the back of the same plate).
+
+**Midday driving, all on GnssBase:**
+
+| Run | Time | Holds | Rejections | Notes |
+|---|---|---|---|---|
+| Waterbutt8 | 12:26–12:36 | 0 | 0 | 5 full runs, cross-track RMS 4.4–5.3 cm; 6th aborted (below) |
+| Boresight loop clockwise | 12:57–13:15 | 0 | 0 | 7 loops, Integer every record, filtered innovations max 2.3 |
+| Boresight loop anticlockwise | 13:20–13:38 | 0 | 0 | 7 loops, Integer every record, filtered innovations max 2.8 |
+
+The same as midday on OXTS1 (10 Oct morning: 24 loops, 0 holds,
+filtered innovations up to 2.6–3.9). Midday was always clean, so this
+shows the base works and nothing got worse, not that it helps. The
+deciding test is the sidereal match of the October evenings, about
+16:45–17:35 on 2026-11-04 (4 min earlier per day). Cross-track error
+is mostly controller tuning on grass, not position (HorizAcc about 1 cm).
+
+**Not GNSS, found on the way:**
+
+- **Waterbutt8 run 6 aborted** (heading error 94.6°): navigate couldn't
+  reach drive (localhost HTTP timeouts) at 12:36:46–49, stalling its
+  control loop about 1.1 s twice. Drive kept running the last command,
+  a tight turn, and overshot by about 95°. The jobs service kept logging
+  throughout, so the OS didn't freeze. About 30 s later amundsen's wifi
+  dropped for 2 min at the water butt (12:37:41–12:39:31); corrections
+  stopped (age to 120 s, out of RTK at 12:38) and the oxts-nav decoded
+  log had gaps of up to 22 s. Cause of the drive stall unknown.
+  To do: a shorter "no fresh command, stop" timeout in drive. The
+  network scanner (Scanner mode on wlan0) was also running non-stop,
+  about 23 scans a minute; probably left on from September.
+- **Grass**: the first clockwise loop aborted "stuck" a few metres in, at path point 2 (wheels
+  turning, INS speed about 1 cm/s). The grass has grown and the robot's
+  ground clearance is too small (needs a reprint). Ben flattened the
+  bump and it then ran.
