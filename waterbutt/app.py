@@ -222,16 +222,40 @@ def _qc_loop():
     reimplemented in the page's own JS the way most live comparisons in
     this project are."""
     while True:
+        ws = None
         try:
             ws = WsClient.connect(ARUCO_WS_URL)
             while True:
                 msg = json.loads(ws.receive())
-                saved = qc_marker.load(QC_MARKER_PATH)
-                _set_qc_reading(qc_check.compare(saved, msg.get("debug"), QC_HPR_CB, QC_FUNNEL_OFFSET_C))
+                _set_qc_reading(_qc_reading_from(msg))
         except Exception as e:
             app.logger.warning("[waterbutt] QC marker: lost/couldn't reach aruco's feed (%s), retrying", e)
             _set_qc_reading({"state": "aruco_unreachable"})
             time.sleep(QC_RECONNECT_DELAY_S)
+        finally:
+            # Found live 2026-11-04: without this, every retry left the
+            # previous connection open. simple_websocket's client keeps
+            # its own reader thread, so an orphaned one goes on receiving
+            # aruco's frames into an unbounded queue nobody reads - 130 of
+            # them grew this service to 4.3 GB and filled the Pi's swap.
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+
+def _qc_reading_from(msg):
+    """One aruco message -> a QC reading. A malformed entry is a bad
+    reading, not a lost connection - it must not tear the connection
+    down (that's what turned a missing rvec into a reconnect every 2s,
+    2026-11-04)."""
+    saved = qc_marker.load(QC_MARKER_PATH)
+    try:
+        return qc_check.compare(saved, msg.get("debug"), QC_HPR_CB, QC_FUNNEL_OFFSET_C)
+    except (KeyError, TypeError, ValueError) as e:
+        app.logger.warning("[waterbutt] QC marker: couldn't compare this reading (%r)", e)
+        return {"state": "not_visible", "marker_id": (saved or {}).get("marker_id")}
 
 
 def _tick_loop():

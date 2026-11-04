@@ -276,7 +276,11 @@ def _detection_loop():
                         marker_debug = {}
                         est = survey.survey_marker(nav, d, hpr_cb, dxc_b, hpr_ib, debug=marker_debug)
                         unmapped[d["id"]] = {"lat": est["lat"], "lon": est["lon"]}
-                        debug[d["id"]] = marker_debug
+                        # Merge, never replace: the survey's debug has no
+                        # rvec, and waterbutt's QC check needs it whenever
+                        # its marker is (even briefly) out of the map -
+                        # found live 2026-11-04.
+                        debug[d["id"]] = {**marker_debug, **debug[d["id"]]}
                     except (KeyError, ZeroDivisionError, ValueError):
                         pass
 

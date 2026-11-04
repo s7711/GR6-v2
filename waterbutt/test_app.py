@@ -196,5 +196,74 @@ class TestTankLevelGating(unittest.TestCase):
         self.assertEqual(resp.status_code, 409)
 
 
+class _StopLoop(Exception):
+    """Raised from a patched time.sleep to end _qc_loop's endless retry."""
+
+
+class FakeWs:
+    def __init__(self, messages):
+        self._messages = list(messages)
+        self.closed = False
+
+    def receive(self):
+        if not self._messages:
+            raise ConnectionError("feed dropped")
+        return self._messages.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
+SAVED_QC_MARKER = {"marker_id": 12, "tvec_camera_frame": [0.0, 0.0, 1.0], "rvec_camera_frame": [0.0, 0.0, 0.0]}
+
+
+class QcLoopTestCase(unittest.TestCase):
+    """Found live 2026-11-04: _qc_loop never closed a connection before
+    retrying, and a malformed aruco entry (no rvec) counted as a lost
+    connection - so it reconnected every 2s, leaving 130 orphaned
+    websocket clients (each with its own reader thread queuing frames
+    nobody read) and 4.3 GB of RSS."""
+
+    def setUp(self):
+        app._qc_log_path = None  # never write this robot's real QC log
+        # Never read this robot's real QC marker file.
+        patcher = unittest.mock.patch.object(app.qc_marker, "load", return_value=SAVED_QC_MARKER)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _run_loop(self, sockets):
+        sleeps = []
+
+        def fake_sleep(s):
+            sleeps.append(s)
+            if len(sleeps) >= len(sockets):
+                raise _StopLoop
+
+        with unittest.mock.patch.object(app.WsClient, "connect", side_effect=sockets), \
+                unittest.mock.patch.object(app.time, "sleep", side_effect=fake_sleep):
+            with self.assertRaises(_StopLoop):
+                app._qc_loop()
+
+    def test_every_connection_is_closed_before_retrying(self):
+        sockets = [FakeWs([]), FakeWs([]), FakeWs([])]
+        self._run_loop(sockets)
+        self.assertTrue(all(ws.closed for ws in sockets))
+
+    def test_a_reading_without_rvec_does_not_drop_the_connection(self):
+        # The shape aruco sent for an unmapped marker before its fix:
+        # tvec but no rvec.
+        no_rvec = json.dumps({"debug": {"12": {"tvec_camera_frame": [0.0, 0.0, 1.0]}}})
+        ws = FakeWs([no_rvec, no_rvec, no_rvec])
+        self._run_loop([ws])
+        # One connection served all three messages; only the final
+        # deliberate "feed dropped" ended it.
+        self.assertEqual(ws._messages, [])
+        self.assertTrue(ws.closed)
+
+    def test_a_reading_without_rvec_is_not_visible(self):
+        reading = app._qc_reading_from({"debug": {"12": {"tvec_camera_frame": [0.0, 0.0, 1.0]}}})
+        self.assertEqual(reading, {"state": "not_visible", "marker_id": 12})
+
+
 if __name__ == "__main__":
     unittest.main()
