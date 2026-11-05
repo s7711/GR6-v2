@@ -1,9 +1,10 @@
 # GNSS EMI problems — working notes
 
 Status: **local base station live since 2026-11-04** (GnssBase, on the
-chimney; see the 2026-11-04 section at the end). The deciding test is
+chimney; see the 2026-11-04 section at the end). The deciding test,
 evening loops in the sidereal window that matches the earlier OXTS1
-evenings. Conclusion before the base (see "Summary, 2026-10-08" near
+evenings, is **still to do**: paused 2026-11-05 until the robot's motor
+driver is replaced (see "Where this stands" at the end). Conclusion before the base (see "Summary, 2026-10-08" near
 the end): the 38 km baseline is the main factor, and a poor local GNSS
 environment (point 2, evenings) is the trigger. Motors, wifi, the
 Navimow radio, direction of travel, u-blox firmware and the ultrasonic
@@ -632,8 +633,9 @@ Moved to 2 cm north of #10, heading +180°, pitch and roll sign-flipped
 The same as midday on OXTS1 (10 Oct morning: 24 loops, 0 holds,
 filtered innovations up to 2.6–3.9). Midday was always clean, so this
 shows the base works and nothing got worse, not that it helps. The
-deciding test is the sidereal match of the October evenings, about
-16:45–17:35 on 2026-11-04 (4 min earlier per day). Cross-track error
+deciding test is the sidereal match of the October evenings: about
+15:47–16:34 GMT on 2026-11-04, 4 min earlier per day (see "Evening" below
+for how). Cross-track error
 is mostly controller tuning on grass, not position (HorizAcc about 1 cm).
 
 **Not GNSS, found on the way:**
@@ -653,3 +655,73 @@ is mostly controller tuning on grass, not position (HorizAcc about 1 cm).
   turning, INS speed about 1 cm/s). The grass has grown and the robot's
   ground clearance is too small (needs a reprint). Ben flattened the
   bump and it then ran.
+
+**Evening (2026-11-04), about an hour after the sidereal match.** The
+first window given was wrong: the October run times are in local time,
+so 18:25–19:12 on 10 Oct was **BST**, 17:25–18:12 UTC. Moved 25 days
+(about 98 min) earlier, that is about 15:47–16:34 GMT on 4 Nov. Always
+convert to UTC before applying the sidereal shift. The loops ran
+instead at 17:00–17:50, starting about 30 min after sunset (as the
+October runs started at about sunset), so they test the dusk ionosphere
+but not the October satellite geometry:
+
+| Run | Time | Loops | Holds | Rejections | Notes |
+|---|---|---|---|---|---|
+| Boresight anticlockwise | 17:00–17:21 | 8 | 0 | 0 | Integer every record, filtered innovations max 2.9, 29–32 satellites |
+| Boresight clockwise | 17:27–17:50 | 8 | 0 | 0 | Integer every record, filtered innovations max 2.4, age ≤ 2 s |
+
+16 loops, no holds, against the October evenings' 7 in 16 (helix) and
+1 in 16 (G5ANT). Encouraging, but not the like-for-like comparison.
+Two aborts that weren't GNSS: one at 17:00:17 (heading overshoot, the
+USB stall below), and one clockwise loop grounded on a rut left by the
+cherry picker used to fit the base antenna (south leg, about 1.2 m SSE
+of where it should be; roll it, or move the leg NNW, but the other wheel
+track is there too).
+
+**The control-loop stalls, explained (2026-11-04 evening).** Two causes:
+
+- **USB.** The Pico (12 Mbit/s) and the RT5370 wifi dongle (wlan1, which
+  carries the corrections) share the Pi 4's only USB hub. When the
+  dongle's driver fails (`rt2x00queue_flush_queue … failed to flush`,
+  then a disconnect), drive's blocking `serial.write()` to the Pico
+  stalls, drive stops answering on localhost, and each navigate tick
+  waits out two 0.5 s timeouts (velocity and pump), so 1.1 s gaps. The
+  Pico carries on with the last command for its 2 s timeout, hence the
+  overshoots. Both 4 Nov aborts (12:36 and 17:00) match this. To do: a
+  shorter Pico command timeout (`CMD_TIMEOUT_MS`, 2 s now), a serial
+  `write_timeout` in drive, and a better wifi link at the boresight area.
+- **Memory.** waterbutt had leaked to 4.3 GB and filled swap: removing
+  #12 (the QC marker) from the map during the marker check made
+  aruco's debug entry lose its `rvec`, waterbutt's QC check raised on
+  every message, and its feed loop reconnected every 2 s without closing
+  the old connection (130 abandoned connections, each still receiving
+  frames). Fixed and tested in commit 2958c04.
+
+## Where this stands (2026-11-05), and what to do next
+
+The robot is out of action until December: its **TB6612FNG motor driver
+burnt out** on 2026-11-05 (a stone jammed a wheel, on top of hard
+winter-grass driving; one chip drives both motors, so both stopped). The
+plan is a new TB6612 board (maybe with a heatsink), plus Pico firmware
+protection: a stall cutoff (PWM high and encoder still for about 0.5 s,
+cut that channel), and a PWM duty cap from the motors' winding resistance
+so a stall stays inside the chip's rating. The board's fuse and tracks
+weren't designed for a big driver, so the answer is current limiting, not
+a more powerful driver (TB67H420FTG at the next PCB revision, maybe).
+
+amundsen was OS-updated on 2026-11-04 (kernel 6.12.25 → 6.12.109; camera
+fine afterwards). No `robot-*` service starts at boot now: start them all
+by hand.
+
+Next, in order:
+
+1. **The sidereal evening test** on GnssBase: boresight loops, 8 each
+   way, in the window matching the October evenings (from 15:47–16:34 GMT
+   on 4 Nov, 4 min earlier per day; about 14:00–14:50 GMT on 1 Dec,
+   13:50–14:35 on 4 Dec). Compare with 7 in 16 (helix) and 1 in 16 (G5ANT) on OXTS1. Clear
+   or avoid the cherry-picker ruts first.
+2. If it's clean, write the conclusion into `oxts-nav-prd.md` and
+   delete this file.
+3. Smaller: static IP on GnssBase; save the patch pair's learned
+   `mobile.att` angles; turn off Scanner mode; the USB-stall fixes
+   above; ground clearance reprint.
