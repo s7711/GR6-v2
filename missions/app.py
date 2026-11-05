@@ -51,7 +51,7 @@ use_shared_static(app)
 sock = Sock(app)
 
 
-def start_job(name):
+def start_job(name, start_index=0):
     # jobs' own /control/start returns either {"ok": False, "reason":
     # ...} (refused before even trying - bad start_index, no steps) or
     # the full status dict with no "ok" key at all (go() was called,
@@ -60,7 +60,7 @@ def start_job(name):
     # this project returns, so MissionRunner doesn't need to know about
     # jobs' particular response shape.
     try:
-        resp = requests.post(f"{JOBS_BASE_URL}/control/start", json={"name": name}, timeout=JOBS_START_STOP_TIMEOUT_S)
+        resp = requests.post(f"{JOBS_BASE_URL}/control/start", json={"name": name, "start_index": start_index}, timeout=JOBS_START_STOP_TIMEOUT_S)
         data = resp.json()
     except requests.exceptions.RequestException:
         return {"ok": False, "reason": "couldn't reach jobs"}
@@ -286,8 +286,42 @@ def control_start():
         return jsonify({"ok": False, "reason": "mission has no steps"})
     if start_index < 0 or start_index >= len(mission["steps"]):
         return jsonify({"ok": False, "reason": "invalid start_index"})
+    # The first job's own step to start at (see MissionRunner.go) -
+    # range-checked by jobs itself, which knows the job's length.
+    job_start_index = int(payload.get("job_start_index", 0))
+    if job_start_index < 0:
+        return jsonify({"ok": False, "reason": "invalid job_start_index"})
     _start_new_log(name)
-    runner.go(name, mission["steps"], start_index)
+    if job_start_index:
+        _append_log({"event": "mission_resume", "start_index": start_index, "job_start_index": job_start_index})
+    runner.go(name, mission["steps"], start_index, job_start_index)
+    return jsonify(runner.status())
+
+
+@app.route("/control/resume", methods=["POST"])
+def control_resume():
+    """Carries on a mission that ended partway (aborted, or stopped)
+    from runner.resume_point: the same job, at the step that failed or
+    was stopped. Refuses if the saved mission no longer has that job at
+    that position - it's been edited since, so the resume point no
+    longer means what it did."""
+    status = runner.status()
+    if status["state"] == "running":
+        return jsonify({"ok": False, "reason": "a mission is already running"})
+    point = status["resume_point"]
+    if not point:
+        return jsonify({"ok": False, "reason": "nothing to resume"})
+    name = status["mission_name"]
+    try:
+        mission = missions_module.load_mission(MISSIONS_DIR, name)
+    except (FileNotFoundError, missions_module.InvalidMissionName):
+        return jsonify({"ok": False, "reason": f"mission {name!r} no longer exists"})
+    steps = mission["steps"]
+    if point["step_index"] >= len(steps) or steps[point["step_index"]].get("job") != point["job"]:
+        return jsonify({"ok": False, "reason": "the mission has been edited since - choose where to start instead"})
+    _start_new_log(name)
+    _append_log({"event": "mission_resume", "start_index": point["step_index"], "job_start_index": point["job_step_index"]})
+    runner.go(name, steps, point["step_index"], point["job_step_index"])
     return jsonify(runner.status())
 
 

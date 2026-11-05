@@ -51,7 +51,7 @@ JOBS_UNREACHABLE_ABORT_S = 30.0
 
 class MissionRunner:
     def __init__(self, start_job, stop_job, job_status, now=time.monotonic):
-        self.start_job = start_job    # (job_name) -> {"ok": bool, "reason": ...}
+        self.start_job = start_job    # (job_name, job_start_index) -> {"ok": bool, "reason": ...}
         self.stop_job = stop_job      # () -> None
         self.job_status = job_status  # () -> {"state": ..., "abort_reason": ...}
         self.now = now
@@ -68,9 +68,20 @@ class MissionRunner:
         self._run_job_seen_running = False  # see module docstring
         self._run_job_started_at = None
         self._last_job_status_at = None  # last time job_status() actually answered - see JOBS_UNREACHABLE_ABORT_S
+        self._job_step_index = None  # the current job's own step index, as last seen - see resume_point
+        # Where a Resume would pick up: {"step_index", "job",
+        # "job_step_index"} once a mission ends partway (aborted, or
+        # stopped by the operator), else None. The failed/stopped step
+        # itself is retried, inside the same job - not that job from
+        # its start, which would mean e.g. "leave the water butt" from
+        # out in the garden. Found live 2026-11-05: a mission stuck in
+        # a rut had no way to carry on short of going via the Jobs tab.
+        self.resume_point = None
 
-    def go(self, mission_name: str, steps: list, start_index: int = 0):
-        """Starts (or resumes, from start_index) a mission."""
+    def go(self, mission_name: str, steps: list, start_index: int = 0, job_start_index: int = 0):
+        """Starts (or resumes, from start_index) a mission. job_start_index
+        applies to the first job only: it starts there, at that step of
+        its own; every later job runs from its own start as usual."""
         with self.lock:
             self.mission_name = mission_name
             self.steps = steps
@@ -78,22 +89,46 @@ class MissionRunner:
             self.state = "running"
             self.abort_reason = None
             self.step_log = []
-        self._start_current_step(start_index)
+            self.resume_point = None
+        self._start_current_step(start_index, job_start_index)
 
     def stop(self):
         """Operator-requested stop — same as JobRunner.stop(): leaves
         state "idle", not "aborted", and always stops jobs regardless
-        of what it thinks it's doing."""
+        of what it thinks it's doing. A stop partway through also leaves
+        a resume_point, the same as an abort does."""
         with self.lock:
+            was_running = self.state == "running"
+            step_index = self.current_step_index
             self.state = "idle"
             self.abort_reason = None
         self.stop_job()
+        if not was_running or step_index is None:
+            return
+        # Asked after the stop, not taken from the last tick: jobs keeps
+        # its current_step_index through a stop, and the last tick's
+        # copy can be a step behind.
+        job_step_index = self.job_status().get("current_step_index")
+        with self.lock:
+            if self.state != "idle":
+                return  # a new go() got in first
+            if job_step_index is None:
+                job_step_index = self._job_step_index
+            self._set_resume_point(step_index, job_step_index)
+
+    def _set_resume_point(self, step_index: int, job_step_index):
+        """Call while holding self.lock."""
+        self.resume_point = {
+            "step_index": step_index,
+            "job": self.steps[step_index]["job"],
+            "job_step_index": job_step_index or 0,
+        }
 
     def _step_summary(self, step_index: int) -> dict:
         step = self.steps[step_index]
         return {"type": "run_job", "job": step["job"]}
 
-    def _start_current_step(self, step_index: int):
+    def _start_current_step(self, step_index: int, job_start_index: int = 0):
         step = self.steps[step_index]
         # Stamped up front, before the blocking start_job() call below -
         # not after it returns. See module docstring for why.
@@ -101,8 +136,9 @@ class MissionRunner:
             self._run_job_seen_running = False
             self._run_job_started_at = self.now()
             self._last_job_status_at = self._run_job_started_at
+            self._job_step_index = job_start_index
 
-        result = self.start_job(step["job"])
+        result = self.start_job(step["job"], job_start_index)
         if not result.get("ok"):
             self._fail_step(step_index, "failed_to_start", result.get("reason", "couldn't start job"))
 
@@ -116,6 +152,7 @@ class MissionRunner:
             self.state = "aborted"
             self.abort_reason = reason
             self.step_log.append({"index": step_index, **self._step_summary(step_index), "outcome": outcome, "reason": reason})
+            self._set_resume_point(step_index, self._job_step_index)
 
     def tick(self):
         """Call periodically (see app.py) while a mission might be
@@ -143,15 +180,18 @@ class MissionRunner:
                 self.state = "aborted"
                 self.abort_reason = reason
                 self.step_log.append({"index": step_index, **self._step_summary(step_index), "outcome": "aborted", "reason": reason})
+                self._set_resume_point(step_index, self._job_step_index)
                 return
             self._last_job_status_at = self.now()
 
             if job_state == "running":
                 self._run_job_seen_running = True
+                self._note_job_step_index(status)
                 return  # still going - nothing to do yet
 
             if not self._run_job_seen_running and self.now() - self._run_job_started_at < RUN_JOB_STATUS_GRACE_S:
                 return  # too soon to trust this as the current job's own outcome - see module docstring
+            self._note_job_step_index(status)
 
             if job_state == "stopped_ok":
                 self.step_log.append({"index": step_index, **self._step_summary(step_index), "outcome": "ok"})
@@ -161,9 +201,17 @@ class MissionRunner:
                 self.state = "aborted"
                 self.abort_reason = reason
                 self.step_log.append({"index": step_index, **self._step_summary(step_index), "outcome": "aborted", "reason": reason})
+                self._set_resume_point(step_index, self._job_step_index)
 
         if next_step_index is not None:
             self._start_current_step(next_step_index)
+
+    def _note_job_step_index(self, status: dict):
+        """Call while holding self.lock, and only with a status already
+        trusted as this job's own (not a previous job's stale one - see
+        the module docstring)."""
+        if status.get("current_step_index") is not None:
+            self._job_step_index = status["current_step_index"]
 
     def _advance(self, step_index: int):
         """Call while holding self.lock. Moves current_step_index to the
@@ -187,4 +235,5 @@ class MissionRunner:
                 "step_count": len(self.steps),
                 "abort_reason": self.abort_reason,
                 "step_log": list(self.step_log),
+                "resume_point": dict(self.resume_point) if self.resume_point else None,
             }

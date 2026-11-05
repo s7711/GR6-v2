@@ -121,6 +121,22 @@ state `idle` (not `aborted`) and always stops `jobs` regardless of
 what it thinks it's doing; Start can be given a `start_index` to
 resume from a chosen job rather than always from the mission's start.
 
+**Resume from inside a job** (added 2026-11-05, after a mission got
+stuck in a rut partway through "Water kitchen bed 1a"): restarting that
+job from its first step meant "leave the water butt" from out in the
+garden. So when a mission ends partway, aborted or stopped by the
+operator, the runner keeps a `resume_point` (`step_index`, `job`,
+`job_step_index`: the job's own step that failed or was stopped, read
+from jobs' status), shown in `/control/status`. `POST /control/resume`
+restarts the mission there: the same job, at that step, with every later
+job from its own start. `/control/start` takes the same thing as an
+optional `job_start_index` for its first job. The Run page shows a
+**Resume** button, with the point it will resume from, whenever there's a
+resume point and nothing is running. The failed step itself is retried:
+a path is re-entered wherever navigate's entry check finds the robot, a
+turn turns again, and a watering waters again in full. Resume refuses if
+the saved mission no longer has that job at that position (edited since).
+
 ### Logging
 
 Same shape as `jobs`' own per-run JSONL log

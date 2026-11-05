@@ -21,7 +21,9 @@
           <select id="start-step" class="form-select"></select>
         </div>
         <button id="start-btn" class="btn btn-success me-2">Start</button>
+        <button id="resume-btn" class="btn btn-primary me-2 d-none">Resume</button>
         <button id="stop-btn" class="btn btn-danger">Stop</button>
+        <div id="resume-desc" class="small mt-2 d-none"></div>
         <div id="start-message" class="text-body-secondary small mt-2"></div>
       </div>
     </div>
@@ -214,6 +216,46 @@ document.getElementById("start-btn").addEventListener("click", () => {
   });
 });
 
+// Resume: carries on from where the last run ended partway (aborted or
+// stopped) - the same job, at the step that failed, not that job from
+// its start. The server holds the resume point (see control.py's
+// resume_point); this only shows it and asks for it.
+document.getElementById("resume-btn").addEventListener("click", () => {
+  fetch("/control/resume", { method: "POST" }).then((r) => r.json()).then((result) => {
+    document.getElementById("start-message").textContent = result.ok === false ? (result.reason || "Couldn't resume.") : "";
+  });
+});
+
+// "Water kitchen bed 1 return" for a run_path step, else the step type
+// ("water", "turn_to_heading", ...). Fetches the job once if it isn't
+// cached yet (the resume point can name a job from a mission that
+// isn't the one selected).
+const jobFetches = {};
+function jobStepDescription(jobName, index) {
+  const job = jobCache[jobName];
+  if (job === undefined) {
+    if (!jobFetches[jobName]) {
+      jobFetches[jobName] = fetch(`/api/jobs/${encodeURIComponent(jobName)}`)
+        .then((r) => (r.ok ? r.json() : null)).then((j) => { jobCache[jobName] = j; });
+    }
+    return "";
+  }
+  const step = job && job.steps[index];
+  return step ? (step.path || step.type || "") : "";
+}
+
+function showResume(msg) {
+  const btn = document.getElementById("resume-btn");
+  const desc = document.getElementById("resume-desc");
+  const rp = msg.resume_point;
+  const show = !!rp && msg.state !== "running";
+  btn.classList.toggle("d-none", !show);
+  desc.classList.toggle("d-none", !show);
+  if (!show) return;
+  const what = jobStepDescription(rp.job, rp.job_step_index);
+  desc.textContent = `Resume ${msg.mission_name}: job ${rp.step_index} (${rp.job}), step ${rp.job_step_index}${what ? ` (${what})` : ""}`;
+}
+
 document.getElementById("stop-btn").addEventListener("click", () => {
   fetch("/control/stop", { method: "POST" });
 });
@@ -227,6 +269,7 @@ const joystickEl = document.getElementById("joystick");
 
 connectWs("/ws/missions", (msg) => {
   fillFields("stat-", msg);
+  showResume(msg);
   document.getElementById("stat-step-desc").textContent = stepDescription(msg.current_step_index);
   // Same reasoning as navigate's/jobs' own Run pages: jogging while a
   // step is actually driving would fight its auto commands via

@@ -8,12 +8,14 @@ STEPS = [{"job": "A"}, {"job": "B"}, {"job": "C"}]
 class JobsStub:
     def __init__(self):
         self.started = []
+        self.start_indexes = []  # the job's own start step, per start_job call
         self.stop_calls = 0
         self.start_result = {"ok": True}
         self._status = {"state": "idle", "abort_reason": None}
 
-    def start_job(self, name):
+    def start_job(self, name, start_index=0):
         self.started.append(name)
+        self.start_indexes.append(start_index)
         return self.start_result
 
     def stop_job(self):
@@ -22,8 +24,8 @@ class JobsStub:
     def job_status(self):
         return self._status
 
-    def set_status(self, state, abort_reason=None):
-        self._status = {"state": state, "abort_reason": abort_reason}
+    def set_status(self, state, abort_reason=None, current_step_index=None):
+        self._status = {"state": state, "abort_reason": abort_reason, "current_step_index": current_step_index}
 
 
 class FakeClock:
@@ -171,7 +173,7 @@ class TestRunJobRace(unittest.TestCase):
         runner, stub = make_runner()
         real_start_job = runner.start_job
 
-        def start_job_that_races_a_concurrent_tick(name):
+        def start_job_that_races_a_concurrent_tick(name, start_index=0):
             runner.tick()  # must not crash - _run_job_started_at may not be stamped yet
             return real_start_job(name)
 
@@ -290,3 +292,83 @@ class TestJobsUnreachable(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestResumePoint(unittest.TestCase):
+    """Found live 2026-11-05: a mission stuck in a rut partway through a
+    job could only be restarted from that job's first step ("leave the
+    water butt", from out in the garden)."""
+
+    def test_go_starts_the_first_job_at_job_start_index(self):
+        runner, stub = make_runner()
+        runner.go("m", STEPS, start_index=1, job_start_index=7)
+        self.assertEqual(stub.started, ["B"])
+        self.assertEqual(stub.start_indexes, [7])
+
+    def test_later_jobs_start_from_their_own_first_step(self):
+        clock = FakeClock()
+        runner, stub = make_runner(clock)
+        runner.go("m", STEPS, start_index=0, job_start_index=3)
+        stub.set_status("running", current_step_index=3)
+        runner.tick()
+        stub.set_status("stopped_ok")
+        runner.tick()
+        self.assertEqual(stub.started, ["A", "B"])
+        self.assertEqual(stub.start_indexes, [3, 0])
+
+    def test_an_abort_leaves_the_failed_job_and_step(self):
+        runner, stub = make_runner()
+        runner.go("m", STEPS, start_index=1)
+        stub.set_status("running", current_step_index=4)  # seen running, so the abort below is trusted
+        runner.tick()
+        stub.set_status("aborted", "stuck?", current_step_index=7)
+        runner.tick()
+        self.assertEqual(runner.status()["resume_point"], {"step_index": 1, "job": "B", "job_step_index": 7})
+
+    def test_an_operator_stop_leaves_a_resume_point(self):
+        runner, stub = make_runner()
+        runner.go("m", STEPS, start_index=2)
+        stub.set_status("running", current_step_index=2)
+        runner.tick()
+        # jobs has moved on a step since the last tick; the stop asks it.
+        stub.set_status("idle", current_step_index=3)
+        runner.stop()
+        self.assertEqual(runner.status()["resume_point"], {"step_index": 2, "job": "C", "job_step_index": 3})
+
+    def test_a_failed_start_resumes_at_the_step_it_was_asked_to_start(self):
+        runner, stub = make_runner()
+        stub.start_result = {"ok": False, "reason": "too far from the path"}
+        runner.go("m", STEPS, start_index=1, job_start_index=5)
+        self.assertEqual(runner.status()["resume_point"], {"step_index": 1, "job": "B", "job_step_index": 5})
+
+    def test_a_stale_status_from_the_previous_job_is_not_taken_as_this_ones_step(self):
+        clock = FakeClock()
+        runner, stub = make_runner(clock)
+        runner.go("m", STEPS)
+        stub.set_status("running", current_step_index=0)
+        runner.tick()
+        stub.set_status("stopped_ok", current_step_index=None)
+        runner.tick()  # A done, B started at its step 0
+        stub.set_status("stopped_ok", current_step_index=9)  # still A's terminal status, inside B's grace window
+        runner.tick()
+        stub.set_status("unreachable")
+        clock.advance(JOBS_UNREACHABLE_ABORT_S + 1)
+        runner.tick()  # aborts on the lost jobs, using the last trusted step
+        self.assertEqual(runner.status()["resume_point"], {"step_index": 1, "job": "B", "job_step_index": 0})
+
+    def test_finishing_leaves_no_resume_point_and_go_clears_it(self):
+        runner, stub = make_runner()
+        runner.go("m", [{"job": "A"}])
+        stub.set_status("running", current_step_index=2)
+        runner.tick()
+        stub.set_status("aborted", "stuck?", current_step_index=2)
+        runner.tick()
+        self.assertIsNotNone(runner.status()["resume_point"])
+        runner.go("m", [{"job": "A"}])
+        self.assertIsNone(runner.status()["resume_point"])
+        stub.set_status("running", current_step_index=0)
+        runner.tick()
+        stub.set_status("stopped_ok")
+        runner.tick()
+        self.assertEqual(runner.status()["state"], "stopped_ok")
+        self.assertIsNone(runner.status()["resume_point"])

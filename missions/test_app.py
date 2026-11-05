@@ -26,12 +26,14 @@ SAMPLE_STEPS = [
 class JobsStub:
     def __init__(self):
         self.started = []
+        self.start_indexes = []  # the job's own start step, per start_job call
         self.stop_calls = 0
         self.start_result = {"ok": True}
         self._status = {"state": "idle", "abort_reason": None}
 
-    def start_job(self, name):
+    def start_job(self, name, start_index=0):
         self.started.append(name)
+        self.start_indexes.append(start_index)
         return self.start_result
 
     def stop_job(self):
@@ -40,8 +42,8 @@ class JobsStub:
     def job_status(self):
         return self._status
 
-    def set_status(self, state, abort_reason=None):
-        self._status = {"state": state, "abort_reason": abort_reason}
+    def set_status(self, state, abort_reason=None, current_step_index=None):
+        self._status = {"state": state, "abort_reason": abort_reason, "current_step_index": current_step_index}
 
 
 class MissionsAppTestCase(unittest.TestCase):
@@ -113,6 +115,63 @@ class MissionsAppTestCase(unittest.TestCase):
         self.assertEqual(resp.get_json()["state"], "running")
 
 
+class ResumeTestCase(MissionsAppTestCase):
+    """POST /control/resume - see control.py's resume_point."""
+
+    def _abort_in_second_job_at_step(self, job_step_index):
+        missions_module.save_mission(app.MISSIONS_DIR, "flowerbeds", SAMPLE_STEPS)
+        self.client.post("/control/start", json={"name": "flowerbeds", "start_index": 1})
+        self.stub.set_status("running", current_step_index=job_step_index)
+        app.runner.tick()
+        self.stub.set_status("aborted", "stuck?", current_step_index=job_step_index)
+        app.runner.tick()
+
+    def test_control_start_passes_the_first_jobs_start_step_to_jobs(self):
+        missions_module.save_mission(app.MISSIONS_DIR, "flowerbeds", SAMPLE_STEPS)
+        self.client.post("/control/start", json={"name": "flowerbeds", "start_index": 1, "job_start_index": 7})
+        self.assertEqual(self.stub.started, ["Water stable bed"])
+        self.assertEqual(self.stub.start_indexes, [7])
+
+    def test_control_start_negative_job_start_index_refuses(self):
+        missions_module.save_mission(app.MISSIONS_DIR, "flowerbeds", SAMPLE_STEPS)
+        data = self.client.post("/control/start", json={"name": "flowerbeds", "job_start_index": -1}).get_json()
+        self.assertFalse(data["ok"])
+        self.assertEqual(self.stub.started, [])
+
+    def test_status_shows_the_resume_point(self):
+        self._abort_in_second_job_at_step(7)
+        point = self.client.get("/control/status").get_json()["resume_point"]
+        self.assertEqual(point, {"step_index": 1, "job": "Water stable bed", "job_step_index": 7})
+
+    def test_resume_restarts_the_failed_job_at_the_failed_step(self):
+        self._abort_in_second_job_at_step(7)
+        data = self.client.post("/control/resume").get_json()
+        self.assertEqual(data["state"], "running")
+        self.assertEqual(data["current_step_index"], 1)
+        self.assertEqual(self.stub.started, ["Water stable bed", "Water stable bed"])
+        self.assertEqual(self.stub.start_indexes, [0, 7])
+
+    def test_nothing_to_resume(self):
+        data = self.client.post("/control/resume").get_json()
+        self.assertFalse(data["ok"])
+        self.assertIn("nothing to resume", data["reason"])
+
+    def test_resume_refuses_while_running(self):
+        self._abort_in_second_job_at_step(7)
+        self.client.post("/control/resume")
+        data = self.client.post("/control/resume").get_json()
+        self.assertFalse(data["ok"])
+        self.assertIn("already running", data["reason"])
+
+    def test_resume_refuses_if_the_mission_was_edited_since(self):
+        self._abort_in_second_job_at_step(7)
+        missions_module.save_mission(app.MISSIONS_DIR, "flowerbeds", list(reversed(SAMPLE_STEPS)))
+        data = self.client.post("/control/resume").get_json()
+        self.assertFalse(data["ok"])
+        self.assertIn("edited", data["reason"])
+        self.assertEqual(len(self.stub.started), 1)
+
+
 class FakeJobsResponse:
     """Stand-in for requests.post's return value - just enough for
     start_job()'s resp.json() call."""
@@ -160,6 +219,11 @@ class StartJobTestCase(unittest.TestCase):
     def test_unreachable_jobs_is_a_failure(self):
         with patch.object(app.requests, "post", side_effect=requests.exceptions.ConnectionError):
             self.assertEqual(app.start_job("Water kitchen bed"), {"ok": False, "reason": "couldn't reach jobs"})
+
+    def test_start_index_is_passed_to_jobs(self):
+        with patch.object(app.requests, "post", return_value=FakeJobsResponse({"state": "running"})) as post:
+            app.start_job("Water kitchen bed", 7)
+        self.assertEqual(post.call_args.kwargs["json"], {"name": "Water kitchen bed", "start_index": 7})
 
 
 if __name__ == "__main__":
