@@ -17,7 +17,7 @@ from pathlib import Path
 
 import requests
 import yaml
-from flask import Flask, abort, render_template, request, send_from_directory
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -136,18 +136,35 @@ def power_off():
     shutdown still gets forcibly cut after POWER_OFF_DELAY_S regardless
     of what the Pi itself manages to do. Requires `sudo shutdown`
     permitted in sudoers for this user, same as `sudo systemctl` already
-    is for services_action above - not set up automatically here."""
+    is for services_action above - not set up automatically here.
+
+    If the cutoff can't be armed (drive not running, or it refused), this
+    refuses to shut down at all and says why (changed 2026-11-28). A
+    halted Pi with the 12V rail still latched on just sits there
+    draining the battery, unreachable - which is how the button "failed"
+    twice that day, silently. Returns {"ok": bool, "reason": str}."""
     drive_port = services()["drive"]["port"]
     try:
-        requests.post(
+        resp = requests.post(
             f"http://localhost:{drive_port}/power-off", json={"delay_s": POWER_OFF_DELAY_S}, timeout=2.0
         )
-    except requests.exceptions.RequestException:
-        logging.warning("[manager] Couldn't reach drive to arm the power-off cutoff")
+        resp.raise_for_status()
+    except requests.exceptions.RequestException as e:
+        logging.warning("[manager] Couldn't arm drive's power-off cutoff (%r) - not shutting down", e)
+        return jsonify({
+            "ok": False,
+            "reason": "Couldn't reach drive to arm the power cut, so nothing was shut down. "
+                      "Start drive and try again.",
+        }), 503
     result = subprocess.run(["sudo", "shutdown", "-h", "now"], capture_output=True, text=True)
     if result.returncode != 0:
         logging.warning("[manager] shutdown command failed: %s", result.stderr.strip())
-    return "", 204
+        return jsonify({
+            "ok": False,
+            "reason": "The power cut is armed (%ds), but the Pi's shutdown command failed: %s"
+                      % (POWER_OFF_DELAY_S, result.stderr.strip() or "no error text"),
+        }), 500
+    return jsonify({"ok": True, "reason": "Shutting down; the power cuts in %ds." % POWER_OFF_DELAY_S})
 
 
 def read_journal(unit: str, lines: int) -> str:

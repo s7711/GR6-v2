@@ -170,6 +170,19 @@ for itself; the button silently no-ops on the shutdown half until
 that's done (drive's cutoff still arms regardless, since that call
 happens first and independently).
 
+**Failures are reported, and a failed arm stops the shutdown (changed
+2026-11-28).** The button failed twice that day with no sign of it:
+once drive wasn't running, so the cutoff never armed and the Pi halted
+with the power still on; once the manager itself wasn't running and a
+leftover browser page posted to nothing. Now `/power-off` returns
+`{"ok", "reason"}`. If drive can't be reached (or refuses) it does
+**not** shut down - a halted Pi with power latched on just drains the
+battery, out of reach - and says to start drive. If the `shutdown`
+command fails it says so (the cutoff is already armed by then). The page
+shows the result under the button, including "couldn't reach the
+manager" when the fetch itself fails. And since 2026-11-28
+`robot-manager` is the one unit enabled at boot.
+
 No "power on" counterpart — once a shutdown is underway there's no way
 to send a "cancel"/"power on" command back, so there's nothing
 meaningful to build there.

@@ -35,8 +35,9 @@
 <hr>
 <p>
   <button id="power-off-btn" class="btn btn-danger">Power off robot</button>
-  <span class="text-body-secondary small">Cleanly shuts down the Pi, then the pico physically cuts the 12V rail a short delay later as a backstop.</span>
+  <span class="text-body-secondary small">Cleanly shuts down the Pi, then the pico physically cuts the 12V rail a short delay later as a backstop. Needs drive running.</span>
 </p>
+<div id="power-off-result" class="alert d-none" role="alert"></div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -50,7 +51,15 @@ document.querySelectorAll("button[data-action]").forEach(btn => {
 
 document.getElementById("power-off-btn").addEventListener("click", () => {
   if (!confirm("Power off the robot now? This shuts down the Pi and then physically cuts power.")) return;
-  fetch("/power-off", {method: "POST"});
+  const box = document.getElementById("power-off-result");
+  const show = (ok, text) => {
+    box.className = "alert " + (ok ? "alert-success" : "alert-danger");
+    box.textContent = text;
+  };
+  fetch("/power-off", {method: "POST"})
+    .then(r => r.json().catch(() => ({ok: false, reason: `Manager replied HTTP ${r.status}`})))
+    .then(body => show(body.ok, body.reason))
+    .catch(() => show(false, "Couldn't reach the manager, so nothing was shut down. Is robot-manager running? (This page may be left over from before a reboot.)"));
 });
 
 const proto = location.protocol === "https:" ? "wss" : "ws";

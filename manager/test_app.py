@@ -39,23 +39,51 @@ class PowerOffTestCase(unittest.TestCase):
             run.return_value.stderr = ""
             resp = self.client.post("/power-off")
 
-        self.assertEqual(resp.status_code, 204)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json()["ok"])
         self.assertEqual(len(post.calls), 1)
         url, kwargs = post.calls[0]
         self.assertEqual(url, "http://localhost:8005/power-off")
         self.assertEqual(kwargs["json"], {"delay_s": app.POWER_OFF_DELAY_S})
         run.assert_called_once_with(["sudo", "shutdown", "-h", "now"], capture_output=True, text=True)
 
-    def test_still_shuts_down_if_drive_is_unreachable(self):
+    def test_refuses_to_shut_down_if_drive_is_unreachable(self):
+        # Changed 2026-11-28: shutting down anyway left the Pi halted
+        # with the power still on - twice, silently.
         with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
              patch.object(app.requests, "post", side_effect=requests.exceptions.ConnectionError), \
              patch.object(app.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            run.return_value.stderr = ""
             resp = self.client.post("/power-off")
 
-        self.assertEqual(resp.status_code, 204)
-        run.assert_called_once()
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.get_json()["ok"])
+        self.assertIn("Start drive", resp.get_json()["reason"])
+        run.assert_not_called()
+
+    def test_refuses_to_shut_down_if_drive_refuses(self):
+        def failing_post(url, **kwargs):
+            r = requests.Response()
+            r.status_code = 500
+            return r
+        with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
+             patch.object(app.requests, "post", failing_post), \
+             patch.object(app.subprocess, "run") as run:
+            resp = self.client.post("/power-off")
+
+        self.assertEqual(resp.status_code, 503)
+        run.assert_not_called()
+
+    def test_reports_a_failed_shutdown_command(self):
+        with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
+             patch.object(app.requests, "post", RecordingPost()), \
+             patch.object(app.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stderr = "sudo: a password is required"
+            resp = self.client.post("/power-off")
+
+        self.assertEqual(resp.status_code, 500)
+        self.assertFalse(resp.get_json()["ok"])
+        self.assertIn("password is required", resp.get_json()["reason"])
 
 
 class SysstatsSamplerTestCase(unittest.TestCase):
