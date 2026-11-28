@@ -31,7 +31,7 @@ from machine import ADC, PWM, Pin, time_pulse_us
 
 import gr6_pins as pins
 
-VERSION = "260901#1.GR6"
+VERSION = "261128#1.GR6"
 
 # ---- Power latch: first thing we do, full stop ----
 pwr_en = Pin(pins.PWR_12V_EN, Pin.OUT)
@@ -41,24 +41,53 @@ pwr_off_at_ms = None  # time.ticks_ms() target set by a P_OFF command - see user
 # ---- Battery voltage sense ----
 vbatt_adc = ADC(pins.VBATT_SENSE_PIN)
 
-# ---- Motor driver standby (TB6612s) ----
-motor_stby = Pin(pins.MOTOR_STBY, Pin.OUT)
-motor_stby.value(1)
-
 # ---- Spare second pump/device output - off, unused for now ----
 pump2_en = Pin(pins.PUMP2_EN, Pin.OUT)
 pump2_en.value(0)
 
-# ---- Motor pins ----
-LM_IN1 = Pin(pins.LM_IN1, Pin.OUT)
-LM_IN2 = Pin(pins.LM_IN2, Pin.OUT)
-LM_PWM = PWM(Pin(pins.LM_PWM))
-LM_PWM.freq(20000)  # above audible range; TB6612 handles it fine
+# ---- Motor driver ----
+# "DRV8871": two single-channel DRV8871 modules hand-wired to the
+#   TB6612 socket's IN1/IN2 pins (fitted 2026-11-28, after the TB6612
+#   burnt out 2026-11-05). No PWM or standby pin: speed is PWM on IN1/IN2
+#   themselves, and the chip regulates motor current to the limit set by
+#   its ILIM resistor (~2 A on these modules), so a jammed wheel can no
+#   longer pull the motor's full stall current through the board.
+# "TB6612": the board's original single TB6612FNG (IN1/IN2 direction,
+#   separate PWM pin, shared STBY). Kept so a replacement TB6612 can go
+#   back in without a code change.
+MOTOR_DRIVER = "DRV8871"
+MOTOR_PWM_HZ = 20000  # above audible range; fine for both drivers
 
-RM_IN1 = Pin(pins.RM_IN1, Pin.OUT)
-RM_IN2 = Pin(pins.RM_IN2, Pin.OUT)
-RM_PWM = PWM(Pin(pins.RM_PWM))
-RM_PWM.freq(20000)
+if MOTOR_DRIVER == "TB6612":
+    motor_stby = Pin(pins.MOTOR_STBY, Pin.OUT)
+    motor_stby.value(1)  # driver is in standby until this goes high
+
+    LM_IN1 = Pin(pins.LM_IN1, Pin.OUT)
+    LM_IN2 = Pin(pins.LM_IN2, Pin.OUT)
+    LM_PWM = PWM(Pin(pins.LM_PWM))
+    LM_PWM.freq(MOTOR_PWM_HZ)
+
+    RM_IN1 = Pin(pins.RM_IN1, Pin.OUT)
+    RM_IN2 = Pin(pins.RM_IN2, Pin.OUT)
+    RM_PWM = PWM(Pin(pins.RM_PWM))
+    RM_PWM.freq(MOTOR_PWM_HZ)
+elif MOTOR_DRIVER == "DRV8871":
+    # All four IN pins are PWM outputs. RP2040 slices: GPIO10/11 share
+    # slice 5 (same frequency anyway), GPIO13 is 6B and GPIO14 is 7A, so
+    # no pin shares a channel with another.
+    def _drv_in(gpio):
+        p = PWM(Pin(gpio))
+        p.freq(MOTOR_PWM_HZ)
+        p.duty_u16(0)
+        return p
+
+    LM_IN1 = _drv_in(pins.LM_IN1)
+    LM_IN2 = _drv_in(pins.LM_IN2)
+    RM_IN1 = _drv_in(pins.RM_IN1)
+    RM_IN2 = _drv_in(pins.RM_IN2)
+    LM_PWM = RM_PWM = None
+else:
+    raise ValueError("Unknown MOTOR_DRIVER %r" % MOTOR_DRIVER)
 
 # ---- Pump 1 ----
 pump1_en = Pin(pins.PUMP1_EN, Pin.OUT)
@@ -263,6 +292,36 @@ def set_motor_speed(motor_speed, in1, in2, pwm, deadband):
     if abs_speed > MotorMax:
         abs_speed = MotorMax
 
+    if MOTOR_DRIVER == "DRV8871":
+        _drv8871_drive(abs_speed, motor_speed > 0, in1, in2)
+    else:
+        _tb6612_drive(abs_speed, motor_speed > 0, in1, in2, pwm)
+    return abs_speed if motor_speed >= 0 else -abs_speed
+
+
+def _drv8871_drive(abs_speed, forward, in1, in2):
+    # DRV8871 truth table: IN1=1,IN2=0 forward; 0,1 reverse; 1,1 brake
+    # (slow decay); 0,0 coast (and sleep, after ~1 ms).
+    #
+    # Slow-decay PWM: hold one input high and pulse the other, so the
+    # off-part of each cycle brakes. This is what the TB6612 did between
+    # its PWM pulses, so duty -> speed (and the PID tuning) should carry
+    # over roughly unchanged. Duty 0 on both = coast, same stop as the
+    # TB6612 path.
+    if abs_speed == 0:
+        in1.duty_u16(0)
+        in2.duty_u16(0)
+        return
+    brake = 65535 - int(abs_speed * 65535 / 255)
+    if forward:
+        in1.duty_u16(65535)  # 65535 = held high on the rp2 port
+        in2.duty_u16(brake)
+    else:
+        in1.duty_u16(brake)
+        in2.duty_u16(65535)
+
+
+def _tb6612_drive(abs_speed, forward, in1, in2, pwm):
     # A genuine third case for stop matters on this board: TB6612's
     # truth table defines IN1=L,IN2=H (or H,L) with PWM=L as an active
     # short brake, not coast - only IN1=L,IN2=L is true stop (outputs
@@ -272,7 +331,7 @@ def set_motor_speed(motor_speed, in1, in2, pwm, deadband):
     if abs_speed == 0:
         in1.value(0)
         in2.value(0)
-    elif motor_speed > 0:
+    elif forward:
         in1.value(1)
         in2.value(0)
     else:
@@ -283,11 +342,85 @@ def set_motor_speed(motor_speed, in1, in2, pwm, deadband):
 
 
 def lm_set_motor_speed(motor_speed):
-    set_motor_speed(motor_speed, LM_IN1, LM_IN2, LM_PWM, LM_Db)
+    return set_motor_speed(motor_speed, LM_IN1, LM_IN2, LM_PWM, LM_Db)
 
 
 def rm_set_motor_speed(motor_speed):
-    set_motor_speed(motor_speed, RM_IN1, RM_IN2, RM_PWM, RM_Db)
+    return set_motor_speed(motor_speed, RM_IN1, RM_IN2, RM_PWM, RM_Db)
+
+
+# ---- Stall cutoff (added 2026-11-28) ----
+# The TB6612 died 2026-11-05 after a stone jammed a wheel: the speed loop
+# saw zero speed and wound the PWM up to full against a motor that
+# couldn't turn. navigate's own "stuck?" check takes ~5 s, far too slow
+# to protect hardware. So: if a motor is being driven at
+# >= STALL_MIN_PWM and its encoder hasn't moved STALL_MIN_COUNTS for
+# STALL_CUTOFF_MS, cut BOTH motors (one wheel alone would just pivot the
+# robot round the jammed one) and latch a fault. The fault holds -
+# nonzero SV commands are ignored - until the next stop (SV 0 0, which
+# navigate sends on every stop/abort, or the command timeout). Reported
+# as "SF <left> <right>" (1 = that side tripped), sent at once when it
+# trips or clears and every telemetry cycle while it's set.
+#
+# Slowest legitimate speed this still allows: 2 counts in 0.5 s = 4
+# counts/s, ~1.5 cm/s at 261 counts/m.
+STALL_MIN_PWM = 60
+STALL_MIN_COUNTS = 2
+STALL_CUTOFF_MS = 500
+STALL_TICKS = STALL_CUTOFF_MS // CTRL_LOOP_STEP_MS
+
+LM_stall_ticks, RM_stall_ticks = 0, 0
+LM_stall_anchor, RM_stall_anchor = 0, 0
+LM_stall_fault, RM_stall_fault = 0, 0
+
+
+def _stall_ticks(applied_pwm, position, anchor, ticks):
+    """One control tick of one side's stall timer -> (ticks, anchor)."""
+    if abs(applied_pwm) < STALL_MIN_PWM or abs(position - anchor) >= STALL_MIN_COUNTS:
+        return 0, position
+    return ticks + 1, anchor
+
+
+def stall_check(applied_lm, applied_rm):
+    """Returns True if this tick tripped the cutoff."""
+    global LM_stall_ticks, RM_stall_ticks, LM_stall_anchor, RM_stall_anchor
+    global LM_stall_fault, RM_stall_fault
+    LM_stall_ticks, LM_stall_anchor = _stall_ticks(applied_lm, LM_position, LM_stall_anchor, LM_stall_ticks)
+    RM_stall_ticks, RM_stall_anchor = _stall_ticks(applied_rm, RM_position, RM_stall_anchor, RM_stall_ticks)
+    lm_trip = LM_stall_ticks >= STALL_TICKS
+    rm_trip = RM_stall_ticks >= STALL_TICKS
+    if not (lm_trip or rm_trip):
+        return False
+    LM_stall_fault = 1 if lm_trip else 0
+    RM_stall_fault = 1 if rm_trip else 0
+    motors_off()
+    send_int("SF", LM_stall_fault, RM_stall_fault)
+    return True
+
+
+def stall_clear():
+    global LM_stall_ticks, RM_stall_ticks, LM_stall_anchor, RM_stall_anchor
+    global LM_stall_fault, RM_stall_fault
+    was_set = LM_stall_fault or RM_stall_fault
+    LM_stall_ticks, RM_stall_ticks = 0, 0
+    LM_stall_anchor, RM_stall_anchor = LM_position, RM_position
+    LM_stall_fault, RM_stall_fault = 0, 0
+    if was_set:
+        send_int("SF", 0, 0)
+
+
+def motors_off():
+    """Coast both motors and drop the speed loop's state, so the next
+    start ramps up from zero rather than from a wound-up integral."""
+    global LM_target_setvel, RM_target_setvel, LM_setvel, RM_setvel
+    global integralLM, integralRM, ctrlEnabled, outLM, outRM
+    LM_target_setvel, RM_target_setvel = 0.0, 0.0
+    LM_setvel, RM_setvel = 0.0, 0.0
+    integralLM, integralRM = 0.0, 0.0
+    outLM, outRM = 0, 0
+    ctrlEnabled = 0
+    lm_set_motor_speed(0)
+    rm_set_motor_speed(0)
 
 
 def send_float(field, v1, v2):
@@ -342,6 +475,11 @@ def user_command(cmd):
     try:
         if tag == "SV" and len(parts) == 3:
             l1, l2 = int(parts[1]), int(parts[2])
+            TimeSpeedLastCommand = now
+            if l1 == 0 and l2 == 0:
+                stall_clear()
+            elif LM_stall_fault or RM_stall_fault:
+                return  # latched stall cutoff - see stall_check(); only a stop clears it
             LM_target_setvel = float(clamp(l1, -200, 200))
             RM_target_setvel = float(clamp(l2, -200, 200))
             if l1 == 0 and l2 == 0:
@@ -352,7 +490,6 @@ def user_command(cmd):
                 rm_set_motor_speed(0)
             elif ctrlEnabled == 0:
                 ctrlEnabled = 1
-            TimeSpeedLastCommand = now
 
         elif tag == "WP" and len(parts) == 2:
             wp_state = 1 if int(parts[1]) else 0
@@ -437,8 +574,9 @@ def control_step():
         outLM = ctrlEnabled * outLM // 4
         outRM = ctrlEnabled * outRM // 4
         ctrlEnabled = 4 if ctrlEnabled >= 4 else ctrlEnabled + 1
-        lm_set_motor_speed(outLM)
-        rm_set_motor_speed(outRM)
+        applied_lm = lm_set_motor_speed(outLM)
+        applied_rm = rm_set_motor_speed(outRM)
+        stall_check(applied_lm, applied_rm)
     else:
         integralLM *= 0.3
         integralRM *= 0.3
@@ -469,6 +607,8 @@ def send_telemetry():
         print("WP %d" % wp_state)
     elif whichUpdate == 9:
         print("GO %d" % ctrlEnabled)
+        if LM_stall_fault or RM_stall_fault:
+            send_int("SF", LM_stall_fault, RM_stall_fault)
     elif whichUpdate in (10, 11, 12, 13, 14):
         send_ultrasonic(whichUpdate - 10)
     elif whichUpdate == 15:
@@ -541,6 +681,7 @@ def main():
             lm_set_motor_speed(0)
             rm_set_motor_speed(0)
             ctrlEnabled = 0
+            stall_clear()
             TimeSpeedLastCommand = now
 
         if time.ticks_diff(now, TimePumpLastCommand) > CMD_TIMEOUT_MS:

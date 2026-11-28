@@ -21,6 +21,9 @@ class TestParseLine(unittest.TestCase):
     def test_motor_output_raw_ints(self):
         self.assertEqual(protocol.parse_line("MO 200 -200"), {"LM_out": 200, "RM_out": -200})
 
+    def test_stall_fault(self):
+        self.assertEqual(protocol.parse_line("SF 0 1"), {"LM_stall_fault": 0, "RM_stall_fault": 1})
+
     def test_pump(self):
         self.assertEqual(protocol.parse_line("WP 1"), {"pump": True})
         self.assertEqual(protocol.parse_line("WP 0"), {"pump": False})

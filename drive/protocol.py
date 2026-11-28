@@ -29,6 +29,11 @@ _PAIR_FIELDS_SCALED = {
 _PAIR_FIELDS_RAW = {
     "EN": ("LM_position", "RM_position"),
     "MO": ("LM_out", "RM_out"),
+    # Stall cutoff latched (1) or clear (0), per side - Pico firmware
+    # 261128+, sent only while set plus once as it clears, so the last
+    # value seen is the current one. See firmware/pico/main.py's
+    # stall_check().
+    "SF": ("LM_stall_fault", "RM_stall_fault"),
 }
 
 

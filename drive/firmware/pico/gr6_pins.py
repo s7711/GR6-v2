@@ -23,15 +23,23 @@ PWR_12V_EN = 6
 PUMP1_EN = 7
 PUMP2_EN = 8
 
-# ---- Right motor (TB6612FNG channel B) ----
+# ---- Motor driver pins ----
+# Board designed for one TB6612FNG (left = channel A, right = channel B).
+# Since 2026-11-28 two DRV8871 modules are hand-wired to the same socket
+# instead (the TB6612 burnt out 2026-11-05): each DRV8871's IN1/IN2 goes
+# to that side's IN1/IN2 GPIO below, and RM_PWM, LM_PWM and MOTOR_STBY
+# are left unconnected. main.py's MOTOR_DRIVER picks which wiring the
+# firmware drives.
+
+# ---- Right motor (TB6612FNG channel B / right DRV8871) ----
 RM_PWM = 9
 RM_IN2 = 10
 RM_IN1 = 11
 
-# ---- Motor driver standby (shared by both channels) ----
+# ---- Motor driver standby (TB6612 only, shared by both channels) ----
 MOTOR_STBY = 12
 
-# ---- Left motor (TB6612FNG channel A) ----
+# ---- Left motor (TB6612FNG channel A / left DRV8871) ----
 LM_IN1 = 13
 LM_IN2 = 14
 LM_PWM = 15

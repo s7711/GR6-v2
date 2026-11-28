@@ -81,6 +81,16 @@ responsible for re-sending it. `navigate` will run its own control loop
 at 10–20Hz, so this is a non-issue there; the web jog page handles it
 client-side (see below).
 
+**Stall cutoff (Pico firmware 261128+, after the 2026-11-05 driver
+burn-out):** if either motor is driven at PWM ≥ 60 (of 255) and its
+encoder moves fewer than 2 counts in 500 ms, the firmware coasts *both*
+motors, disables the control loop and latches a fault (`SF` telemetry).
+While latched, nonzero `SV` commands are ignored; the next `SV 0 0` (or
+the 2000 ms command timeout) clears it. Both motors, not just the jammed
+one, so the robot doesn't pivot round a stuck wheel. The motor drivers
+are now two DRV8871s (hardware current limit ~2 A each) - see
+`firmware/pico/main.py`'s `MOTOR_DRIVER`.
+
 **Telemetry (microcontroller → Pi), one line per update, cycled
 round-robin roughly every 10ms:**
 
@@ -95,6 +105,7 @@ round-robin roughly every 10ms:**
 | `MO <left> <right>` | Raw motor PWM output. |
 | `WP <0\|1>` | Current pump state. |
 | `GO <n>` | Control-loop ramp state (0 = disabled). |
+| `SF <left> <right>` | Stall cutoff latched (1) per side (Pico firmware 261128+). Sent when it trips, every telemetry cycle while set, and once as `SF 0 0` when a stop clears it. |
 | `U0`…`U4 <mm>` | Ultrasonic range per sensor, mm; `-1` means no echo/out of range. |
 | `Kp`/`Ki`/.../`Version` | Echo of current tuning constants and firmware version string, for confirming what's actually running. |
 
