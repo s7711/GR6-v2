@@ -31,12 +31,41 @@ from machine import ADC, PWM, Pin, time_pulse_us
 
 import gr6_pins as pins
 
-VERSION = "261128#1.GR6"
+VERSION = "261128#2.GR6"
 
 # ---- Power latch: first thing we do, full stop ----
 pwr_en = Pin(pins.PWR_12V_EN, Pin.OUT)
 pwr_en.value(1)
 pwr_off_at_ms = None  # time.ticks_ms() target set by a P_OFF command - see user_command()/main()
+pwr_cut_logged = False
+
+# ---- Power-event log in the Pico's own flash (diagnostic, 2026-11-28) ----
+# "Power off robot" stopped cutting power: every link works when tested
+# with the Pi running, so something happens as the Pi halts - a Pico
+# restart (which re-latches GPIO6 high and forgets the armed timer) or a
+# firmware crash. This keeps a short record across restarts: each boot
+# with its reset cause, P_OFF armed, the cut firing, and any exception
+# that stops main(). Read it with: mpremote fs cat :powerlog.txt
+POWER_LOG = "powerlog.txt"
+POWER_LOG_MAX_BYTES = 4000
+
+
+def power_log(msg):
+    try:
+        try:
+            import os
+            if os.stat(POWER_LOG)[6] > POWER_LOG_MAX_BYTES:
+                os.rename(POWER_LOG, POWER_LOG + ".old")
+        except OSError:
+            pass  # no log yet
+        with open(POWER_LOG, "a") as f:
+            f.write("%d %s\n" % (time.ticks_ms(), msg))
+    except Exception:
+        pass  # never let logging take the firmware down
+
+
+import machine as _machine  # noqa: E402
+power_log("boot version=%s reset_cause=%d" % (VERSION, _machine.reset_cause()))
 
 # ---- Battery voltage sense ----
 vbatt_adc = ADC(pins.VBATT_SENSE_PIN)
@@ -526,6 +555,7 @@ def user_command(cmd):
             # sends this, so there's currently no case where it would
             # need to change its mind.
             pwr_off_at_ms = time.ticks_add(now, int(parts[1]) * 1000)
+            power_log("P_OFF armed delay_s=%s" % parts[1])
     except ValueError:
         pass  # malformed command - ignore, same as the Arduino's sscanf failing silently
 
@@ -649,7 +679,7 @@ def send_telemetry():
 
 
 def main():
-    global TimeSpeedLastCommand, TimePumpLastCommand, ctrlEnabled, wp_state
+    global TimeSpeedLastCommand, TimePumpLastCommand, ctrlEnabled, wp_state, pwr_cut_logged
     global LM_target_setvel, RM_target_setvel
 
     poll = select.poll()
@@ -666,6 +696,9 @@ def main():
 
         if pwr_off_at_ms is not None and time.ticks_diff(now, pwr_off_at_ms) >= 0:
             pwr_en.value(0)  # cut the 12V rail - see gr6_pins.py's PWR_12V_EN comment
+            if not pwr_cut_logged:
+                pwr_cut_logged = True
+                power_log("cut: GPIO6 low")
 
         while poll.poll(0):
             ch = sys.stdin.read(1)
@@ -698,4 +731,8 @@ def main():
             send_telemetry()
 
 
-main()
+try:
+    main()
+except BaseException as e:  # incl. KeyboardInterrupt from mpremote - logged, then re-raised
+    power_log("main() stopped: %r" % (e,))
+    raise

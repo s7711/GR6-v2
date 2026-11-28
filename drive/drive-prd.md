@@ -417,6 +417,29 @@ changing its mind matters. The delay exists purely to give the Pi's own
 clean OS shutdown a runway before the hard cutoff happens regardless of
 whether that shutdown actually finished.
 
+**Power log on the Pico (firmware 261128#2, 2026-11-28).** "Power off
+robot" failed to cut power twice on 2026-11-28, and the evidence went
+with each reboot: the Pi's journal isn't kept across boots, and the Pico
+kept nothing. So `main.py` now appends one line to `powerlog.txt` in the
+Pico's own flash for each boot (with `machine.reset_cause()`), each
+`P_OFF` armed, the cut firing, and any exception that stops `main()`.
+It rotates to `powerlog.txt.old` past 4 kB. Reading it is
+`mpremote connect /dev/ttyACM0 resume exec "print(open('powerlog.txt').read())"`
+with drive stopped. `resume` skips mpremote's soft reset, which matters
+because **any Pico reset briefly drops `PWR_12V_EN` and can cut the
+robot's power** (it did on 2026-11-28 while flashing). Even so, the
+read interrupts the firmware's main loop, and
+`mpremote ... resume exec "main()"` (kill mpremote after a few seconds)
+restarts it without a reset.
+
+The log settled it: in both failures the Pico never received `P_OFF`.
+The first time drive wasn't running. The second time the manager may
+not have been running either, with a leftover browser page posting to
+nothing. The firmware, drive and the latch were all fine. The manager
+now refuses to shut down if it can't arm the cutoff, and the button
+reports that failure (see manager-prd.md), and since 2026-11-28 the
+manager starts on boot.
+
 ## Out of Scope (v1 of this service)
 
 - Path-following / waypoint navigation — future `navigate` service.
