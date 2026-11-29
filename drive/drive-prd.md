@@ -93,6 +93,16 @@ from 300ms to 150ms to stay well inside it. The pump keeps 2000ms. `drive`
 also opens the serial port with a write timeout, so a stalled write
 raises instead of hanging the request thread.
 
+Tested so far on the stand only: one 0.1 m/s command and nothing after
+it, and the wheels stopped by themselves about 0.6 s later. It hasn't
+been through a real USB stall yet. The dongle didn't fail during the
+grass loops on the afternoon of 2026-11-29; its only failure that day
+after the fix was at 17:52, with the robot indoors and idle. (Commit
+33621d2's message reads as if those loops tested it. They didn't.)
+To check after the next real stall: navigate should log no "Control
+loop stalled", drive should log "Serial write to the Pico stalled",
+and the robot should pause instead of overshooting.
+
 **Stall cutoff (Pico firmware 261128+, after the 2026-11-05 driver
 burn-out):** if either motor is driven at PWM ≥ 60 (of 255) and its
 encoder moves fewer than 2 counts in 500 ms, the firmware coasts *both*
