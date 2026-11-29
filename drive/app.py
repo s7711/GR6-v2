@@ -24,7 +24,7 @@ from shared.web import manager_url, register_pages, service_url, use_shared_stat
 import protocol  # noqa: E402
 from control import AUTO, ControlArbiter, MANUAL  # noqa: E402
 from feed import DriveFeedServer  # noqa: E402
-from serial_link import SerialLink  # noqa: E402
+from serial_link import SerialLink, SerialWriteStalled  # noqa: E402
 
 PAGES_DIR = Path(__file__).resolve().parent / "templates" / "pages"
 DRIVE_STATUS_HZ = 5
@@ -33,7 +33,7 @@ FIRMWARE_LOG_TIMEOUT = 5.0  # seconds to wait, in the background, before logging
 LOGS_DIR = Path(__file__).resolve().parent / "data" / "logs"
 LOG_HZ = 10  # matches the pico's own 100ms control-loop cadence, not drive_feed_hz (that's for other services' live consumers, not for debug logging)
 
-# The jog page posts a command roughly every 300ms while held (see
+# The jog page posts a command roughly every 150ms while held (see
 # home.html) — still enough to flood the systemd journal via Flask/
 # Werkzeug's default per-request access log ("POST /command/manual
 # HTTP/1.1 200"). Drop those to WARNING; our own logging.warning() calls
@@ -188,6 +188,15 @@ def _command(source: str):
     if accepted:
         link.send(protocol.encode_set_velocity(mps_to_counts_s(left_mps), mps_to_counts_s(right_mps)))
     return jsonify({"accepted": accepted})
+
+
+@app.errorhandler(SerialWriteStalled)
+def serial_write_stalled(e):
+    # One line, not a traceback: during a USB stall this can fire several
+    # times a second. 503 so a caller that checks (manager's power-off)
+    # knows the command didn't reach the Pico.
+    logging.warning("[drive] Serial write to the Pico stalled; dropped %r", str(e))
+    return jsonify({"ok": False, "reason": "Serial write to the Pico stalled"}), 503
 
 
 @app.route("/command/manual", methods=["POST"])

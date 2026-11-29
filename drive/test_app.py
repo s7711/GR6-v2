@@ -36,7 +36,7 @@ class StubArbiter:
 class DriveAppTestCase(unittest.TestCase):
     def setUp(self):
         self.fake_serial = FakeSerial("ignored", 115200, 0.05)
-        app.link = SerialLink("ignored-port", 115200, serial_factory=lambda port, baudrate, timeout: self.fake_serial)
+        app.link = SerialLink("ignored-port", 115200, serial_factory=lambda port, baudrate, timeout, write_timeout: self.fake_serial)
         app.link.start()
         app.arbiter = StubArbiter(accept=True)
         self.client = app.app.test_client()
@@ -78,6 +78,17 @@ class DriveAppTestCase(unittest.TestCase):
         resp = self.client.post("/power-off", json={"delay_s": 20})
         self.assertEqual(resp.status_code, 204)
         self.assertEqual(self.fake_serial.written, [b"P_OFF 20\n"])
+
+    def test_stalled_serial_write_returns_503(self):
+        # A USB-stalled write must fail fast and visibly, not hang the
+        # request - and power-off's caller (manager) relies on the error.
+        self.fake_serial.write_stalls = True
+        for path, body in (("/command/auto", {"left_mps": 0.2, "right_mps": 0.2}),
+                           ("/power-off", {"delay_s": 20})):
+            with self.assertLogs(level="WARNING"):
+                resp = self.client.post(path, json=body)
+            self.assertEqual(resp.status_code, 503)
+            self.assertFalse(resp.get_json()["ok"])
 
     def test_snapshot_converts_to_physical_units(self):
         # Derived from the live counts_per_metre, not hardcoded - see

@@ -17,7 +17,7 @@
 function createJoystick(joystickEl, thumbEl, options) {
   const postUrl = options.postUrl;
   const maxSpeedMps = options.maxSpeedMps;
-  const repeatMs = options.repeatMs || 300;
+  const repeatMs = options.repeatMs || 150;  // well inside the Pico's 500 ms SV timeout
   // Usable travel: half the joystick's own size, minus half the thumb's
   // (so the thumb's edge stays inside the joystick at full deflection) —
   // computed from actual element sizes rather than a magic constant per

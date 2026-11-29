@@ -31,7 +31,7 @@ from machine import ADC, PWM, Pin, time_pulse_us
 
 import gr6_pins as pins
 
-VERSION = "261128#2.GR6"
+VERSION = "261129#1.GR6"
 
 # ---- Power latch: first thing we do, full stop ----
 pwr_en = Pin(pins.PWR_12V_EN, Pin.OUT)
@@ -300,7 +300,15 @@ MotorMax = 250.0
 LM_target_setvel, RM_target_setvel = 0.0, 0.0
 LM_setvel, RM_setvel = 0.0, 0.0
 
-CMD_TIMEOUT_MS = 2000
+# Dead-man timeouts. Motors stop if no SV arrives for SV_TIMEOUT_MS.
+# Was 2000 ms (shared with the pump) until 2026-11-29: when the USB
+# wifi dongle's driver fails it stalls drive's serial writes for ~1 s,
+# and the Pico kept running the last command - in a tight turn that
+# overshot the heading by 70-95 deg and aborted the job (4 Nov, 29 Nov).
+# navigate sends SV at 10 Hz and the jog pages every 150 ms, so 500 ms
+# allows a few missed commands. The pump only waters, so it keeps 2 s.
+SV_TIMEOUT_MS = 500
+PUMP_TIMEOUT_MS = 2000
 TimeSpeedLastCommand = 0
 TimePumpLastCommand = 0
 
@@ -708,7 +716,7 @@ def main():
             elif len(rx_cmd) < 80:
                 rx_cmd += ch
 
-        if time.ticks_diff(now, TimeSpeedLastCommand) > CMD_TIMEOUT_MS:
+        if time.ticks_diff(now, TimeSpeedLastCommand) > SV_TIMEOUT_MS:
             LM_target_setvel = 0.0
             RM_target_setvel = 0.0
             lm_set_motor_speed(0)
@@ -717,7 +725,7 @@ def main():
             stall_clear()
             TimeSpeedLastCommand = now
 
-        if time.ticks_diff(now, TimePumpLastCommand) > CMD_TIMEOUT_MS:
+        if time.ticks_diff(now, TimePumpLastCommand) > PUMP_TIMEOUT_MS:
             wp_state = 0
             pump1_en.value(0)
             TimePumpLastCommand = now

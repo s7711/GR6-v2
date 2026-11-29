@@ -2,7 +2,9 @@ import queue
 import time
 import unittest
 
-from serial_link import SerialLink
+import serial
+
+from serial_link import WRITE_TIMEOUT_S, SerialLink, SerialWriteStalled
 
 
 class FakeSerial:
@@ -10,10 +12,12 @@ class FakeSerial:
     line (mirrors pyserial's own timeout behaviour), returning b"" if
     nothing arrives in time — same as a real idle serial port."""
 
-    def __init__(self, port, baudrate, timeout):
+    def __init__(self, port, baudrate, timeout, write_timeout=None):
         self.queue = queue.Queue()
         self.written = []
         self.timeout = timeout
+        self.write_timeout = write_timeout
+        self.write_stalls = False  # set True to mimic a USB-stalled write
 
     def readline(self):
         try:
@@ -22,6 +26,8 @@ class FakeSerial:
             return b""
 
     def write(self, data):
+        if self.write_stalls:
+            raise serial.SerialTimeoutException("Write timeout")
         self.written.append(data)
 
 
@@ -38,8 +44,8 @@ class TestSerialLink(unittest.TestCase):
     def _make_link(self):
         holder = {}
 
-        def factory(port, baudrate, timeout):
-            fake = FakeSerial(port, baudrate, timeout)
+        def factory(port, baudrate, timeout, write_timeout):
+            fake = FakeSerial(port, baudrate, timeout, write_timeout)
             holder["fake"] = fake
             return fake
 
@@ -90,6 +96,17 @@ class TestSerialLink(unittest.TestCase):
         link, holder = self._make_link()
         link.send("SV 100 100\n")
         self.assertEqual(holder["fake"].written, [b"SV 100 100\n"])
+
+
+    def test_port_is_opened_with_a_write_timeout(self):
+        link, holder = self._make_link()
+        self.assertEqual(holder["fake"].write_timeout, WRITE_TIMEOUT_S)
+
+    def test_a_stalled_write_raises_serial_write_stalled(self):
+        link, holder = self._make_link()
+        holder["fake"].write_stalls = True
+        with self.assertRaises(SerialWriteStalled):
+            link.send("SV 10 10\n")
 
 
 if __name__ == "__main__":

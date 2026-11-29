@@ -17,9 +17,24 @@ import serial as pyserial
 import protocol
 
 
+# A command write that takes longer than this raises SerialWriteStalled
+# instead of hanging the caller. Normally a write takes well under 1 ms.
+# When the USB wifi dongle's driver fails it can stall writes to the
+# Pico (they share the Pi 4's one USB hub) for about a second, which
+# used to hold navigate's control loop up; see drive-prd.md ("Motor
+# timeout shortened"). A command cut off part-way is harmless: the
+# firmware ignores a line it can't parse, and the next one follows
+# within 100-150 ms.
+WRITE_TIMEOUT_S = 0.1
+
+
+class SerialWriteStalled(Exception):
+    pass
+
+
 class SerialLink:
     def __init__(self, port, baud, serial_factory=pyserial.Serial):
-        self._serial = serial_factory(port, baudrate=baud, timeout=0.5)
+        self._serial = serial_factory(port, baudrate=baud, timeout=0.5, write_timeout=WRITE_TIMEOUT_S)
         self._lock = threading.Lock()
         self._state = {}
 
@@ -64,7 +79,10 @@ class SerialLink:
         # command (navigate's control loop, a manual jog request, ...) -
         # must stay a pure serial write, never anything that could block
         # on disk/network.
-        self._serial.write(command.encode("utf-8"))
+        try:
+            self._serial.write(command.encode("utf-8"))
+        except pyserial.SerialTimeoutException as e:
+            raise SerialWriteStalled(command.strip()) from e
 
     def snapshot(self) -> dict:
         with self._lock:

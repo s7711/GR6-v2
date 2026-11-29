@@ -70,23 +70,35 @@ space-separated integers unless noted:**
 | `Kp/Ki/Kd/Kf/Ka/Kb/Db/Mi/Mj/Id/Am <left> <right>` | PID/filter tuning constants — see firmware comments for meaning of each. **No validation in firmware** ("No checks! Take good care") — sending garbage here can make the robot lurch. |
 
 **Built-in safety already in the firmware, not something `drive` needs
-to (re)implement:** if no `SV` command arrives within 2000ms, the
+to (re)implement:** if no `SV` command arrives within 500ms, the
 firmware zeroes both target velocities and disables the control loop.
 Independently, if no `WP` command arrives within 2000ms, the pump is
 turned off. This is the one dead-man's switch in the system — `drive`
 forwards commands as they arrive and does **not** add a second timeout
 layer of its own (see "Control arbitration" below): if a caller wants a
-speed held for longer than 2000ms, that caller (not `drive`) is
-responsible for re-sending it. `navigate` will run its own control loop
-at 10–20Hz, so this is a non-issue there; the web jog page handles it
+speed held for longer than 500ms, that caller (not `drive`) is
+responsible for re-sending it. `navigate` runs its control loop at
+10Hz, so this is a non-issue there; the web jog page handles it
 client-side (see below).
+
+**Motor timeout shortened from 2000ms to 500ms (firmware 261129#1,
+2026-11-29).** When the USB wifi dongle's driver fails, drive's serial
+writes to the Pico stall for about a second (they share the Pi 4's one
+USB hub; see oxts-nav/GNSS-EMI-problems.md, "The control-loop stalls,
+explained"). With a 2 s timeout the Pico kept running the last command
+through the stall, and in a tight turn that overshot the heading enough
+to abort the job (4 Nov twice, 29 Nov once). At 500ms the robot stops
+instead and carries on when commands resume. The jog pages' repeat went
+from 300ms to 150ms to stay well inside it. The pump keeps 2000ms. `drive`
+also opens the serial port with a write timeout, so a stalled write
+raises instead of hanging the request thread.
 
 **Stall cutoff (Pico firmware 261128+, after the 2026-11-05 driver
 burn-out):** if either motor is driven at PWM ≥ 60 (of 255) and its
 encoder moves fewer than 2 counts in 500 ms, the firmware coasts *both*
 motors, disables the control loop and latches a fault (`SF` telemetry).
 While latched, nonzero `SV` commands are ignored; the next `SV 0 0` (or
-the 2000 ms command timeout) clears it. Both motors, not just the jammed
+the 500 ms command timeout) clears it. Both motors, not just the jammed
 one, so the robot doesn't pivot round a stuck wheel. The motor drivers
 are now two DRV8871s (hardware current limit ~2 A each) - see
 `firmware/pico/main.py`'s `MOTOR_DRIVER`.
@@ -179,7 +191,7 @@ wrong shape for what's ultimately a safety mechanism. Instead:
   holds it for a fixed window (proposed 500ms)** — commands arriving
   via the automatic endpoint during that window are rejected/ignored,
   not merely raced against. 500ms is chosen against two known cadences:
-  the jog page's own client-side repeat (see below, ~300ms while
+  the jog page's own client-side repeat (see below, ~150ms while
   held — comfortably inside one 500ms window even if a single repeat
   is delayed) and `navigate`'s expected 10Hz control loop (~100ms —
   so up to 5 of its attempts get quietly rejected during one human hold,
@@ -194,7 +206,7 @@ wrong shape for what's ultimately a safety mechanism. Instead:
   by manual control" in their own UI) rather than silently spamming
   rejected commands — a nice-to-have for those future services, not a
   correctness requirement of `drive` itself.
-- The web jog page runs its own client-side repeat timer (~300ms,
+- The web jog page runs its own client-side repeat timer (~150ms,
   while the mouse/finger is down) sending the current stick position —
   this lives entirely in the page's JS, not in `drive` itself, keeping
   with "callers implement their own keep-alive, `drive` doesn't guess

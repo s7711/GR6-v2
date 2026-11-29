@@ -21,7 +21,7 @@ Manual "jog" control, plus live telemetry.
 
 - **Jog square** — drag inside it with a mouse or finger; releasing
   stops the motors immediately. While held, a command re-sends roughly
-  every 300ms — that's deliberate (see "If jogging feels unresponsive"
+  every 150ms — that's deliberate (see "If jogging feels unresponsive"
   below), not a bug.
 - **Controller** — shows whether `drive` is currently obeying manual
   (jog) or automatic (a future `navigate`/`jobs`) commands. Manual
@@ -150,7 +150,7 @@ values from the manager's Config page, not here.
 
 ## If jogging feels unresponsive
 
-The jog page only actually sends a command roughly every 300ms while
+The jog page only actually sends a command roughly every 150ms while
 held (dragging the joystick around doesn't send any faster than that)
 — this is deliberate, to avoid flooding the connection and the systemd
 journal with requests (see drive-prd.md's "Real bugs found via

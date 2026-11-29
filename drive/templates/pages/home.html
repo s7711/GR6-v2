@@ -40,7 +40,7 @@
 {% block scripts %}
 <script>
 const MAX_SPEED_MPS = {{ max_speed_mps }};
-const JOG_REPEAT_MS = 300;
+const JOG_REPEAT_MS = 150;  // well inside the Pico's 500 ms SV timeout
 
 const joystick = document.getElementById("joystick");
 const thumb = document.getElementById("joystick-thumb");
