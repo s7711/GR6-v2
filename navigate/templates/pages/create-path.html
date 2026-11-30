@@ -96,10 +96,7 @@
       </select>
       <button id="forward-btn" class="btn btn-outline-primary">Move forward</button>
     </div>
-    <div id="joystick" style="touch-action: none; width: 200px; height: 200px; background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: 0.5rem; position: relative; cursor: grab;">
-      <div id="joystick-thumb" style="width: 50px; height: 50px; border-radius: 50%; background: var(--bs-primary); position: absolute; left: 75px; top: 75px; pointer-events: none;"></div>
-    </div>
-    <div class="text-body-secondary small mt-1">Drag to drive, release to stop</div>
+    <div id="jog-pad"></div>
   </div>
 </div>
 {% endblock %}
@@ -108,10 +105,7 @@
 <script src="/static/geomap.js"></script>
 <script src="/static/jog.js"></script>
 <script>
-createJoystick(document.getElementById("joystick"), document.getElementById("joystick-thumb"), {
-  postUrl: "/jog/manual",
-  maxSpeedMps: 0.8, // matches the top of the speed selector above — not drive's own max, just this widget's jog scale
-});
+createJogPad(document.getElementById("jog-pad"), { moveUrl: "/jog/move", releaseUrl: "/jog/release" });
 
 document.getElementById("forward-btn").addEventListener("click", () => {
   const btn = document.getElementById("forward-btn");

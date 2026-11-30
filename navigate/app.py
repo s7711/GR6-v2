@@ -29,6 +29,7 @@ from control import PathRunner  # noqa: E402
 from feed import NavigateFeedServer  # noqa: E402
 from gnss_hold import GnssHold  # noqa: E402
 from turn_control import TurnRunner  # noqa: E402
+from jog_move import JogMover  # noqa: E402
 
 PAGES_DIR = Path(__file__).resolve().parent / "templates" / "pages"
 NAVIGATE_STATUS_HZ = 5
@@ -164,6 +165,23 @@ nav_client = FeedClient(oxtsnav_cfg["nav_feed_socket"], default={"nav": {}, "sta
 drive_client = FeedClient(drive_cfg["drive_feed_socket"], default={})
 runner = PathRunner(CONTROL_CONFIG, send_velocity, send_pump)
 turn_runner = TurnRunner(TURN_CONFIG, send_velocity)
+
+
+def send_velocity_manual(left_mps, right_mps):
+    """For jog-pad moves: drive's manual endpoint, so a jog takes over
+    from a running job (and holds it off) exactly as the old joystick
+    did - see drive's control.py ControlArbiter."""
+    try:
+        requests.post(
+            f"{DRIVE_BASE_URL}/command/manual",
+            json={"left_mps": left_mps, "right_mps": right_mps},
+            timeout=DRIVE_TIMEOUT_S,
+        )
+    except requests.exceptions.RequestException:
+        logging.warning("[navigate] Couldn't reach drive to send a jog command")
+
+
+jog_mover = JogMover(CONTROL_CONFIG, TURN_CONFIG, send_velocity_manual)
 
 _recording_lock = threading.Lock()
 _recording_points = []
@@ -446,6 +464,10 @@ def _control_tick():
     can be called directly in tests without the thread/sleep."""
     global _control_loop_last_state, _terminal_state_entered_at
     position = _current_position()
+    # Jog-pad move, if one is running (see jog_move.py). Independent of
+    # the path/turn runners below: its commands go to drive's manual
+    # endpoint, which already wins over theirs.
+    jog_mover.step(position)
     if position is not None:
         _track_gnss_hold(position, time.monotonic())
     if position is None:
@@ -564,6 +586,22 @@ def jog_manual():
     except requests.exceptions.RequestException:
         abort(502)
     return resp.content, resp.status_code, {"Content-Type": "application/json"}
+
+
+# --- Jog pad (shared/web/static/jog.js) - see jog_move.py ---
+
+
+@app.route("/jog/move", methods=["POST"])
+def jog_move():
+    """Sent every ~150ms while a jog-pad button is held. A new move_id
+    starts that button's move; repeats of the same one keep it going."""
+    payload = request.get_json(force=True)
+    return jsonify(jog_mover.hold(str(payload["move_id"]), payload["move"], _current_position()))
+
+
+@app.route("/jog/release", methods=["POST"])
+def jog_release():
+    return jsonify(jog_mover.release())
 
 
 # --- Path storage API ---
@@ -842,6 +880,7 @@ def control_stop():
     # shouldn't have to know which kind of run it's stopping.
     runner.stop()
     turn_runner.stop()
+    jog_mover.release()
     _end_aruco_priority_if_active()
     return "", 204
 

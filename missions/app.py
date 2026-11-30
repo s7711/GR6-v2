@@ -192,6 +192,27 @@ def jog_manual():
         abort(502)
     return resp.content, resp.status_code, {"Content-Type": "application/json"}
 
+# Jog pad (shared/web/static/jog.js): passed straight through, one hop
+# down - see navigate/jog_move.py for what the moves do.
+
+
+@app.route("/jog/move", methods=["POST"])
+def jog_move():
+    return _jog_pass_through("/jog/move")
+
+
+@app.route("/jog/release", methods=["POST"])
+def jog_release():
+    return _jog_pass_through("/jog/release")
+
+
+def _jog_pass_through(path):
+    try:
+        resp = requests.post(f"{JOBS_BASE_URL}{path}", json=request.get_json(silent=True) or {}, timeout=JOBS_TIMEOUT_S)
+    except requests.exceptions.RequestException:
+        abort(502)
+    return resp.content, resp.status_code, {"Content-Type": "application/json"}
+
 
 # --- Jobs proxy (Create/Edit mission page's job dropdown, and the Run
 # page's "next job" path preview) ---

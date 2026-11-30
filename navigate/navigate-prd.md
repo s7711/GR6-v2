@@ -1054,3 +1054,59 @@ without data.
 - Auto-navigating back to the Paths list once a run finishes — the Run
   page just sits on its result (state/abort reason visible) instead;
   a small nicety, not built.
+
+## Jog pad (2026-11-30)
+
+Replaces the joystick on navigate's Run and Create Path pages and on
+jobs' and missions' Run pages (one widget, `createJogPad` in
+shared/web/static/jog.js). Ben: the joystick made the robot "virtually
+undrivable"; the path follower is much better at driving than a person
+on a joystick, and "Move forward" was already far easier for recording
+a boundary. drive's own page keeps its raw joystick, for when there's no
+position fix (indoors, xNAV not initialised).
+
+Design (Ben's, from CNC jog pendants): rings and wedges round the
+robot, each a small definite move rather than a speed.
+
+- Rings, centre outwards: 10 cm, 20 cm, 50 cm, 1 m.
+- Forward wedges: straight (within 15 deg of the nose), "a bit" left or
+  right (15-30, aims 20 deg off), "more" (30-45, aims 35 deg off). The
+  move is a straight line from where the robot is to that point,
+  driven by an ordinary PathRunner, so the robot ends up facing roughly
+  the way it went.
+- Side wedges (45-135 deg): turn on the spot by 20, 45, 90 or 180 deg
+  (TurnRunner, 5 deg tolerance). The robot can't do a 10 deg turn.
+- The back wedge does nothing: the path follower only drives forwards.
+- **Hold to move.** The page re-sends the same move every 150 ms while
+  the wedge is held; navigate stops the move if that stops for 0.5 s
+  (let go, or wifi lost), and releasing also sends an explicit stop.
+  Holding after the move has finished does nothing more, so the ring's
+  distance is a maximum: let go early and it stops where it is.
+- **Short moves stop at the target.** The path is padded by
+  lookahead_distance_m beyond the target so pure pursuit has something
+  to steer at, but the move ends at a finish line through the target,
+  square to the direction of travel, a little early to allow for
+  coasting (0.15 s at the move's speed). /record/forward instead runs
+  to the padded end, which is why it overshoots short moves by the
+  whole lookahead.
+- Speeds: 0.15 m/s for 10 cm, 0.2 for 20 cm, 0.25 for 50 cm, 0.3 for 1 m.
+- Commands go to drive's manual endpoint, like the joystick's did, and
+  the Run pages grey the pad out while a run is in progress, as they
+  did the joystick. navigate's Stop also stops a jog move.
+- `jog_move.py` (tested in `test_jog_move.py`), stepped from the
+  existing control loop; `/jog/move` and `/jog/release`, passed through
+  jobs and missions the same way as `/jog/manual`.
+
+First field test (2026-11-30, on grass-free ground): 20 cm -> 20.7 cm
+(1.4 cm sideways, 3 deg), 10 cm -> 12.5 cm, 45 deg turns -> 40 and 43 deg
+(within the 5 deg tolerance; each turn moved the robot 7-15 cm, as turns
+in place always have).
+
+Ben's first use ("a lot easier"), to act on later, not yet changed:
+- "A bit" left/right turns too much: halve it (20 -> ~10, 35 -> ~17 deg).
+- The ring distances matter less than expected: he stops by lifting his
+  finger, so the rings might become something else (speed, or fewer and
+  bigger targets).
+- Backwards is needed (he drives from his phone outside). PathRunner
+  only drives forwards, so this needs its own handling - a straight
+  reverse holding heading is the simple version.

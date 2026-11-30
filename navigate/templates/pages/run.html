@@ -78,10 +78,7 @@
   </div>
 
   <div class="position-absolute bottom-0 start-0 m-3 text-center" style="opacity: 0.9;">
-    <div id="joystick" style="touch-action: none; width: 200px; height: 200px; background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: 0.5rem; position: relative; cursor: grab;">
-      <div id="joystick-thumb" style="width: 50px; height: 50px; border-radius: 50%; background: var(--bs-primary); position: absolute; left: 75px; top: 75px; pointer-events: none;"></div>
-    </div>
-    <div class="text-body-secondary small mt-1">Drag to jog into position, release to stop</div>
+    <div id="jog-pad"></div>
   </div>
 </div>
 {% endblock %}
@@ -90,10 +87,7 @@
 <script src="/static/geomap.js"></script>
 <script src="/static/jog.js"></script>
 <script>
-createJoystick(document.getElementById("joystick"), document.getElementById("joystick-thumb"), {
-  postUrl: "/jog/manual",
-  maxSpeedMps: 0.8,
-});
+createJogPad(document.getElementById("jog-pad"), { moveUrl: "/jog/move", releaseUrl: "/jog/release" });
 </script>
 <script>
 // --- Path load/start/stop ---
@@ -157,7 +151,7 @@ document.getElementById("turn-btn").addEventListener("click", () => {
 
 // --- Live status (navigate's own feed) ---
 
-const joystickEl = document.getElementById("joystick");
+const joystickEl = document.getElementById("jog-pad");  // the jog pad (was the joystick)
 const pathSelect = document.getElementById("path-select");
 let displayedPathName = null; // whichever path's points are currently drawn on the map
 
