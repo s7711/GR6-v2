@@ -94,8 +94,15 @@ map.setZoom("auto");
 // Ben's own idea (2026-08-18): the plain index was fine until jobs got
 // longer, at which point knowing *which* path/step you're picking
 // without cross-checking the table below it matters a lot more.
+//
+// The selected step is kept only when refilling for the same job. Picking
+// a different job goes back to step 0 - found live 2026-11-29: Ben ran the
+// clockwise x8 job from step 3 because the anticlockwise one had been
+// started from there, and the selection carried over.
+let startStepsJob = null;
 function fillStartSteps() {
-  const selected = startStepSelect.value;
+  const selected = startStepsJob === jobSelect.value ? startStepSelect.value : null;
+  startStepsJob = jobSelect.value;
   startStepSelect.innerHTML = "";
   currentJobSteps.forEach((step, i) => {
     const o = document.createElement("option");
