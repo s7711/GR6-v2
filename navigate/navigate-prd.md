@@ -1110,3 +1110,15 @@ Ben's first use ("a lot easier"), to act on later, not yet changed:
 - Backwards is needed (he drives from his phone outside). PathRunner
   only drives forwards, so this needs its own handling - a straight
   reverse holding heading is the simple version.
+
+## Stall cutoff abort (2026-11-30)
+
+When drive's feed shows the Pico's stall cutoff (`LM_stall_fault` /
+`RM_stall_fault`, firmware 261128+), the control tick aborts any running
+path, turn or jog move at once with "stall cutoff: left wheel jammed,
+drive cut the motors" (or right / both). Before this, navigate carried
+on sending commands the Pico was ignoring, and only aborted 5 s later
+on the stall guard's "moved only 0.01m ... - stuck?" - seen several
+times in long grass on 2026-11-29. The abort's zero command clears the
+Pico's latch. A first step towards the recovery module (what to do
+after a jam), which isn't built yet.

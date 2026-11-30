@@ -96,6 +96,14 @@ class JogMover:
                 self.reason = "released"
             return self.status()
 
+    def abort_if_running(self, reason):
+        """For app.py's checks outside step() (drive's stall cutoff)."""
+        with self.lock:
+            if self.state == "running":
+                self._stop_runner()
+                self.state = "aborted"
+                self.reason = reason
+
     def _start(self, move, position):
         if position is None:
             raise ValueError("no position fix yet")

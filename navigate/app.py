@@ -459,10 +459,31 @@ def _step_path_run(position, now):
     runner.step(position["lat"], position["lon"], position["heading_deg"], position["horizontal_accuracy_m"])
 
 
+def _stall_fault_reason():
+    """drive's stall cutoff (Pico firmware 261128+) has cut the motors:
+    a wheel was driven hard but its encoder barely moved for 0.5 s. The
+    Pico then ignores every nonzero command until a stop, so a run in
+    progress can't continue - say so now, rather than 5 s later as the
+    stall guard's "moved only 0.01m ... - stuck?". The abort's own zero
+    command (SV 0 0) clears the latch. None if there's no fault."""
+    drive_state = drive_client.latest()
+    left, right = drive_state.get("LM_stall_fault"), drive_state.get("RM_stall_fault")
+    if not (left or right):
+        return None
+    wheels = "both wheels" if left and right else ("left wheel" if left else "right wheel")
+    return f"stall cutoff: {wheels} jammed, drive cut the motors"
+
+
 def _control_tick():
     """One control-loop iteration, factored out of _control_loop so it
     can be called directly in tests without the thread/sleep."""
     global _control_loop_last_state, _terminal_state_entered_at
+    stall = _stall_fault_reason()
+    if stall is not None:
+        # Each is a no-op unless actually running.
+        runner.abort_if_running(stall)
+        turn_runner.abort_if_running(stall)
+        jog_mover.abort_if_running(stall)
     position = _current_position()
     # Jog-pad move, if one is running (see jog_move.py). Independent of
     # the path/turn runners below: its commands go to drive's manual

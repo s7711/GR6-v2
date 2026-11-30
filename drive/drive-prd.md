@@ -112,6 +112,8 @@ the 500 ms command timeout) clears it. Both motors, not just the jammed
 one, so the robot doesn't pivot round a stuck wheel. The motor drivers
 are now two DRV8871s (hardware current limit ~2 A each) - see
 `firmware/pico/main.py`'s `MOTOR_DRIVER`.
+navigate watches the `SF` flag in drive's feed and aborts its run straight
+away with "stall cutoff: ... jammed" (2026-11-30, see navigate-prd.md).
 
 **Telemetry (microcontroller → Pi), one line per update, cycled
 round-robin roughly every 10ms:**

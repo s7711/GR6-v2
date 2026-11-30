@@ -496,6 +496,51 @@ class NavigateAppTestCase(unittest.TestCase):
         self.assertIn("stale", status["abort_reason"])
         self.assertEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
 
+    def _set_drive_state(self, state):
+        original = app.drive_client
+
+        class FakeDriveClient:
+            def latest(self):
+                return state
+
+        app.drive_client = FakeDriveClient()
+        self.addCleanup(setattr, app, "drive_client", original)
+
+    def test_control_tick_aborts_a_running_path_on_drives_stall_cutoff(self):
+        # Found live 2026-11-29: long grass jammed the left wheel, the
+        # Pico's stall cutoff stopped the motors, and navigate only
+        # noticed 5 s later ("moved only 0.01m ... - stuck?").
+        paths_module.save_path(app.PATHS_DIR, "loop", SAMPLE_POINTS)
+        self.client.post("/control/load/loop")
+        self._set_position(52.2, -1.5, 0)
+        self.client.post("/control/start")
+        self._set_drive_state({"LM_stall_fault": 0, "RM_stall_fault": 0})
+        app._control_tick()
+        self.assertEqual(app.runner.status()["state"], "running")
+
+        self._set_drive_state({"LM_stall_fault": 1, "RM_stall_fault": 0})
+        app._control_tick()
+        status = app.runner.status()
+        self.assertEqual(status["state"], "aborted")
+        self.assertEqual(status["abort_reason"], "stall cutoff: left wheel jammed, drive cut the motors")
+        self.assertEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
+
+    def test_control_tick_aborts_a_running_turn_on_drives_stall_cutoff(self):
+        self._set_position(52.2, -1.5, 0)
+        self.client.post("/control/turn", json={"heading_deg": 90})
+        self._set_drive_state({"LM_stall_fault": 1, "RM_stall_fault": 1})
+        app._control_tick()
+        status = app.turn_runner.status()
+        self.assertEqual(status["state"], "aborted")
+        self.assertIn("both wheels", status["abort_reason"])
+
+    def test_no_stall_fault_in_drives_feed_means_no_abort(self):
+        self._set_position(52.2, -1.5, 0)
+        self.client.post("/control/turn", json={"heading_deg": 90})
+        self._set_drive_state({})  # feed not up yet, or firmware before 261128
+        app._control_tick()
+        self.assertEqual(app.turn_runner.status()["state"], "running")
+
     def test_debug_log_stops_after_a_short_tail_once_a_run_ends_on_its_own(self):
         # Regression test (found live 2026-08-31): a run that ends by
         # finishing/aborting on its own (not an operator Stop) used to

@@ -133,6 +133,14 @@ class JogMoverTest(unittest.TestCase):
             self.assertEqual(self.mover.hold(repr(move), move, Robot().pos)["state"], "aborted")
         self.assertEqual(self.sent, [])
 
+    def test_abort_if_running_stops_a_move(self):
+        robot = Robot()
+        self.mover.hold("a", {"kind": "go", "distance_m": 1.0, "bearing_deg": 0}, robot.pos)
+        self.mover.abort_if_running("stall cutoff: left wheel jammed, drive cut the motors")
+        self.assertEqual(self.mover.status()["state"], "aborted")
+        self.assertIn("stall cutoff", self.mover.status()["reason"])
+        self.assertEqual(self.sent[-1], (0.0, 0.0))
+
     def test_lost_position_mid_move_stops(self):
         robot = Robot()
         self.mover.hold("a", {"kind": "go", "distance_m": 1.0, "bearing_deg": 0}, robot.pos)
