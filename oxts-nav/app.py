@@ -141,7 +141,7 @@ def download_xnav_config() -> None:
                 # e.g. ptpd.conf, oxts.dbs — seen but not managed here.
                 logging.info("xNAV650 FTP also has non-config files, left alone: %s", others)
             files = xnav_ftp.fetch_config(ftp)
-    except (OSError, ftplib.all_errors) as e:
+    except ftplib.all_errors as e:
         logging.info("Cannot download xNAV650 config: %s", e)
         return
     write_xnav_config_mirror(files)
@@ -219,7 +219,7 @@ def xnav_config_history_save():
     name = (request.get_json(silent=True) or {}).get("name", "")
     try:
         files = fetch_xnav_config()
-    except (OSError, ftplib.all_errors) as e:
+    except ftplib.all_errors as e:
         return jsonify(ok=False, reason=f"Can't read the xNAV's config: {e}"), 502
     try:
         saved = xnav_config_history.save_snapshot(XNAV_HISTORY_DIR, name, files)
@@ -248,7 +248,7 @@ def xnav_config_history_compare(name):
         abort(404)
     try:
         current = fetch_xnav_config()
-    except (OSError, ftplib.all_errors) as e:
+    except ftplib.all_errors as e:
         return jsonify(ok=False, reason=f"Can't read the xNAV's config: {e}"), 502
     return jsonify(
         ok=True,
@@ -282,7 +282,7 @@ def xnav_config_history_upload(name):
                 if f in requested:
                     ftp.delete(f)
             files = xnav_ftp.fetch_config(ftp)
-    except (OSError, ftplib.all_errors, xnav_config_history.InvalidName) as e:
+    except (*ftplib.all_errors, xnav_config_history.InvalidName) as e:
         return jsonify(ok=False, reason=str(e)), 502
     write_xnav_config_mirror(files)
     return jsonify(ok=True, backup=backup)
@@ -306,7 +306,7 @@ def xnav_rd_list():
         with ftplib.FTP(xnav_ip, timeout=10) as ftp:
             ftp.login()
             files = xnav_ftp.list_files(ftp)
-    except (OSError, ftplib.all_errors) as e:
+    except ftplib.all_errors as e:
         return jsonify(ok=False, reason=str(e)), 502
     rd = sorted(((n, size) for n, size in files.items() if xnav_ftp.RD_NAME.match(n)), reverse=True)
     return jsonify(ok=True, files=[{"name": n, "size": size} for n, size in rd])
@@ -329,7 +329,7 @@ def xnav_rd_firmware(name):
                 head = xnav_ftp.read_head(ftp, name)
             finally:
                 ftp.close()
-        except (OSError, ftplib.all_errors) as e:
+        except ftplib.all_errors as e:
             return jsonify(ok=False, reason=str(e)), 502
         _rd_firmware_cache[name] = xnav_ftp.firmware_versions(head)
     return jsonify(ok=True, firmware=_rd_firmware_cache[name])
@@ -347,7 +347,7 @@ def xnav_rd_download(name):
         ftp.voidcmd("TYPE I")
         size = ftp.size(name)
         conn = ftp.transfercmd(f"RETR {name}")
-    except (OSError, ftplib.all_errors):
+    except ftplib.all_errors:
         abort(404)
 
     def stream():
@@ -362,7 +362,7 @@ def xnav_rd_download(name):
             try:
                 ftp.voidresp()
                 ftp.quit()
-            except (OSError, ftplib.all_errors):
+            except ftplib.all_errors:
                 ftp.close()
 
     headers = {"Content-Disposition": f'attachment; filename="{name}"'}
