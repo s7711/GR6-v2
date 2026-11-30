@@ -1,0 +1,83 @@
+{# The "make this the active calibration" pop-up, shared by the Calibrate
+   and Calibrations pages. Import it ({% import "activate_modal.html" as activate %}), put
+   {{ activate.markup() }} in the content block and {{ activate.script() }}
+   in the scripts block (Bootstrap's JS loads after the content), then
+   call openActivate(name, note) from the page's script. Also openNote(name,
+   note) for editing a note on its own. Outcomes show in #cal-outcome,
+   which the including page places where it wants it. #}
+
+{% macro markup() %}
+<div class="modal" id="activate-modal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="activate-title">Make this the active calibration</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <label for="activate-note" class="form-label">Note (saved with this calibration)</label>
+        <input type="text" class="form-control" id="activate-note" placeholder="e.g. new camera module, refocused, lens cleaned">
+        <p class="mt-3 mb-0 small" id="activate-warning">
+          If aruco is running it will be restarted, so it loads this calibration.
+          Anything using markers right now will lose them for a few seconds.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="activate-ok">OK</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro script() %}
+<script>
+const activateModal = new bootstrap.Modal(document.getElementById("activate-modal"));
+let activateTarget = null;  // {name, mode: "activate" | "note"}
+
+function showCalOutcome(ok, text) {
+  const box = document.getElementById("cal-outcome");
+  box.className = `alert ${ok ? "alert-success" : "alert-danger"}`;
+  box.textContent = text;
+}
+
+function openActivate(name, note) {
+  activateTarget = { name, mode: "activate" };
+  document.getElementById("activate-title").textContent = `Make ${name} the active calibration`;
+  document.getElementById("activate-warning").classList.remove("d-none");
+  document.getElementById("activate-note").value = note || "";
+  activateModal.show();
+}
+
+function openNote(name, note) {
+  activateTarget = { name, mode: "note" };
+  document.getElementById("activate-title").textContent = `Note for ${name}`;
+  document.getElementById("activate-warning").classList.add("d-none");
+  document.getElementById("activate-note").value = note || "";
+  activateModal.show();
+}
+
+document.getElementById("activate-ok").addEventListener("click", async () => {
+  const { name, mode } = activateTarget;
+  const okBtn = document.getElementById("activate-ok");
+  okBtn.disabled = true;
+  if (mode === "activate") showCalOutcome(true, `Making ${name} active…`);
+  try {
+    const resp = await fetch(`/calibrations/${encodeURIComponent(name)}/${mode}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: document.getElementById("activate-note").value }),
+    });
+    const result = await resp.json().catch(() => ({ ok: false, reason: `Unexpected reply from the camera service (${resp.status})` }));
+    showCalOutcome(result.ok, result.reason || (result.ok ? "Done." : "That didn't work."));
+    if (typeof onCalibrationsChanged === "function") onCalibrationsChanged(result);
+  } catch (e) {
+    showCalOutcome(false, "Couldn't reach the camera service, so nothing was changed.");
+  } finally {
+    okBtn.disabled = false;
+    activateModal.hide();
+  }
+});
+</script>
+{% endmacro %}

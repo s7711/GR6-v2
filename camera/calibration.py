@@ -12,7 +12,6 @@ import csv
 import json
 import logging
 import math
-import shutil
 import threading
 import time
 from datetime import datetime
@@ -331,7 +330,18 @@ class CalibrationSession:
                 "fit": self.fit,
                 "alignment_error": self.alignment_error,
                 "result": self.result,
+                # Folder name, so the page can make this session active
+                # through /calibrations/<name>/activate.
+                "session": self.session_dir.name if self.session_dir else None,
             }
+
+    def busy_session(self):
+        """The session still being captured or computed, which mustn't
+        be deleted - None otherwise."""
+        with self.lock:
+            if self.state in ("capturing", "computing") and self.session_dir:
+                return self.session_dir.name
+            return None
 
     def overlay_frame(self):
         with self.lock:
@@ -377,14 +387,6 @@ class CalibrationSession:
             self.session_dir = None
             self.state = "idle"
             self.message = ""
-
-    def promote(self):
-        with self.lock:
-            if self.state != "done" or self.session_dir is None:
-                return False
-            src = self.session_dir / "calibration.yaml"
-        shutil.copyfile(src, ACTIVE_CAL_PATH)
-        return True
 
     @staticmethod
     def _log_frame(session_dir, position, message, corners, polygon, fit, components, alignment_error):

@@ -1,0 +1,108 @@
+{# title: Calibrations #}
+{% extends "base.html" %}
+{% import "activate_modal.html" as activate %}
+{% block title %}GR6 — Camera Calibrations{% endblock %}
+
+{% block content %}
+<p class="text-body-secondary">
+  Every calibration run on the Calibrate page, newest first. The active one is what aruco uses.
+  Making a different one active restarts aruco (if it's running) so it loads it straight away.
+</p>
+
+<div id="cal-outcome" class="alert d-none"></div>
+
+<div class="card">
+  <div class="card-body">
+    <table class="table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Calibration</th>
+          <th>RMS error</th>
+          <th>Images</th>
+          <th>Note</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in sessions %}
+        <tr data-name="{{ s.name }}" data-note="{{ s.note }}">
+          <td class="text-nowrap">
+            {{ s.name }}
+            {% if s.active %}<span class="badge text-bg-success ms-1">active</span>{% endif %}
+            {% if not s.finished %}<span class="badge text-bg-secondary ms-1">aborted</span>{% endif %}
+          </td>
+          <td class="text-nowrap">
+            {% if s.rms is not none %}
+            <span class="badge text-bg-{{ 'success' if s.rms < 0.5 else ('warning' if s.rms < 1.0 else 'danger') }}">{{ '%.3f' % s.rms }} px</span>
+            {% else %}—{% endif %}
+          </td>
+          <td>{{ s.image_count }}</td>
+          <td class="small">{{ s.note }}</td>
+          <td class="text-nowrap">
+            {% if s.finished and not s.active %}
+            <button class="btn btn-sm btn-outline-primary" data-action="activate">Make active</button>
+            {% endif %}
+            <button class="btn btn-sm btn-outline-secondary" data-action="note">Note</button>
+            {% if not s.active %}
+            <button class="btn btn-sm btn-outline-danger" data-action="delete">Delete</button>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-body-secondary">No calibrations yet — run one on the Calibrate page.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if sessions and not sessions | selectattr("active") | list %}
+    <p class="text-warning small mt-3 mb-0">
+      None of these is the active calibration: shared/camera-cal.yaml doesn't match any of them
+      (or doesn't exist). Make one active to fix that.
+    </p>
+    {% endif %}
+  </div>
+</div>
+
+{{ activate.markup() }}
+{% endblock %}
+
+{% block scripts %}
+{{ activate.script() }}
+<script>
+// After an activate/note/delete, reload so the table shows the new state,
+// but keep the outcome message: it's carried over in sessionStorage.
+function onCalibrationsChanged() {
+  const box = document.getElementById("cal-outcome");
+  sessionStorage.setItem("calOutcome", JSON.stringify({ ok: box.classList.contains("alert-success"), text: box.textContent }));
+  location.reload();
+}
+
+const carried = sessionStorage.getItem("calOutcome");
+if (carried) {
+  sessionStorage.removeItem("calOutcome");
+  const { ok, text } = JSON.parse(carried);
+  showCalOutcome(ok, text);
+}
+
+document.querySelectorAll("button[data-action]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const row = btn.closest("tr");
+    const name = row.dataset.name;
+    if (btn.dataset.action === "activate") {
+      openActivate(name, row.dataset.note);
+    } else if (btn.dataset.action === "note") {
+      openNote(name, row.dataset.note);
+    } else if (btn.dataset.action === "delete") {
+      if (!confirm(`Delete calibration ${name}, including its images? This can't be undone.`)) return;
+      try {
+        const resp = await fetch(`/calibrations/${encodeURIComponent(name)}`, { method: "DELETE" });
+        const result = await resp.json().catch(() => ({ ok: false, reason: `Unexpected reply (${resp.status})` }));
+        showCalOutcome(result.ok, result.reason || (result.ok ? "Deleted." : "Couldn't delete it."));
+      } catch (e) {
+        showCalOutcome(false, "Couldn't reach the camera service, so nothing was deleted.");
+      }
+      onCalibrationsChanged();
+    }
+  });
+});
+</script>
+{% endblock %}

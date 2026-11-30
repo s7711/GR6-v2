@@ -80,13 +80,28 @@ calibration less accurate.
      red is suspect.
    - The resolution, and how many images were actually used.
 6. If you're happy with the result, click **"Make this the active
-   calibration"**. This is what actually puts it to use: it becomes the
-   **one shared calibration for the whole camera service** (and anything
-   else that reads it later, like the future ArUco marker detection),
-   not just something kept with this one session. Computing a
-   calibration doesn't do this automatically — it's a separate,
-   deliberate step, so a bad session can't silently replace a good one
-   that's already active.
+   calibration"**. A pop-up asks for a note to keep with this
+   calibration (say what changed: "new camera module", "refocused"),
+   and warns that aruco will be restarted. Click **OK**. A message under
+   the button then says whether it worked, and whether aruco was
+   restarted (if aruco isn't running, it stays stopped and uses the new
+   calibration when it's next started). Computing a calibration doesn't
+   make it active by itself — it's a separate, deliberate step, so a
+   bad session can't silently replace a good one.
+
+## Calibrations page
+
+Lists every calibration run on the Calibrate page, newest first, with
+its RMS error, image count and note, and marks the **active** one (the
+one aruco uses). From here you can:
+
+- **Make active** — switch to a different calibration, for example the
+  old one when debugging. Same pop-up as the Calibrate page; aruco is
+  restarted so it takes effect straight away.
+- **Note** — add or change the note on any calibration.
+- **Delete** — removes the calibration and its images. You can't delete
+  the active one (make another active first). Aborted runs are listed
+  too, marked "aborted", so they can be cleared out.
 
 ### Abort
 

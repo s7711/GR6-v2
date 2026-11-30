@@ -479,6 +479,38 @@ Decided in full even though building it is still out of scope for v1
   manual action, not automatic, so a bad session can't silently become
   the live one.
 
+### Calibrations page (added 2026-11-30)
+
+Found live 2026-11-30, calibrating a replacement camera module: "Make
+this the active calibration" gave no sign it had worked (it ignored the
+reply), and there was no way to see which calibration was in use, keep
+a note on why one was made, or switch back to an older one.
+
+- **No new state.** The session folders under `camera/data/` are the
+  list. The active calibration is still a plain copy at
+  `shared/camera-cal.yaml` (aruco and the boresight code read it
+  unchanged); "active" is whichever session's `calibration.yaml` is
+  byte-for-byte the same. A hand-placed file that matches none shows as
+  "none", with a warning. The copy is written to a temporary file and
+  renamed into place, so aruco can't read half a file.
+- **Notes** live in the session's own folder as `note.txt`, so they stay
+  with the images.
+- **Making one active restarts aruco if it's running**, because aruco
+  reads the calibration once, at startup. Ben's call: no need to check
+  whether aruco is in use first, and swapping live is useful when
+  debugging. The restart goes through manager's existing
+  `/services/aruco/restart` (no new sudo rules). If aruco is stopped it
+  stays stopped. The reply says which happened, or that the restart
+  failed and the old calibration is still loaded.
+- **Delete** removes the whole folder, images included, after a browser
+  confirm. It refuses the active calibration and the session still
+  being captured.
+- The Calibrate page's button uses the same pop-up (`templates/
+  activate_modal.html`, two macros: markup and script) and endpoint
+  (`/calibrations/<name>/activate`), replacing `/calibrate/promote`.
+- Logic in `calibrations.py`, tested in `test_calibrations.py` against
+  temporary folders only.
+
 ## Config additions (shared config file)
 
 Under this service's own entry: `camera_fps` (capture rate),

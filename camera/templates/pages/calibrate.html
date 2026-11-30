@@ -1,5 +1,6 @@
 {# title: Calibrate #}
 {% extends "base.html" %}
+{% import "activate_modal.html" as activate %}
 {% block title %}GR6 — Camera Calibration{% endblock %}
 
 {% block content %}
@@ -13,6 +14,13 @@
   </div>
 
   <div class="col-lg-4 d-flex flex-column gap-3">
+    <div class="card">
+      <div class="card-body small">
+        Active calibration: <strong id="active-cal-name">{{ active_calibration or "none" }}</strong>
+        — <a href="/pages/calibrations">all calibrations</a>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-body d-flex gap-2">
         <button id="btn-start" type="button" class="btn btn-success">Start</button>
@@ -73,13 +81,16 @@
           </tbody>
         </table>
         <button id="btn-promote" type="button" class="btn btn-primary">Make this the active calibration</button>
+        <div id="cal-outcome" class="alert d-none mt-3 mb-0"></div>
       </div>
     </div>
   </div>
 </div>
+{{ activate.markup() }}
 {% endblock %}
 
 {% block scripts %}
+{{ activate.script() }}
 <script>
 const btnStart = document.getElementById("btn-start");
 const btnAbort = document.getElementById("btn-abort");
@@ -87,9 +98,17 @@ const btnPromote = document.getElementById("btn-promote");
 
 btnStart.addEventListener("click", () => fetch("/calibrate/start", { method: "POST" }));
 btnAbort.addEventListener("click", () => fetch("/calibrate/abort", { method: "POST" }));
-btnPromote.addEventListener("click", () => fetch("/calibrate/promote", { method: "POST" }));
+let currentSession = null;  // this session's folder name, from /ws/calibrate
+btnPromote.addEventListener("click", () => openActivate(currentSession, ""));
+// Called by the pop-up after it's done; the reply says whether it worked.
+// result.active is set whenever the copy happened, even if restarting
+// aruco then failed (the message says so).
+function onCalibrationsChanged(result) {
+  if (result && result.active) document.getElementById("active-cal-name").textContent = result.active;
+}
 
 connectWs("/ws/calibrate", (msg) => {
+  currentSession = msg.session;
   document.getElementById("cal-progress").textContent =
     msg.state === "capturing" ? `Image ${msg.position + 1} of ${msg.count}` : "";
   document.getElementById("cal-message").textContent = msg.message || "—";

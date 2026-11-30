@@ -7,12 +7,15 @@ See camera-prd.md for the requirements this implements.
 
 import io
 import json
+import logging
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-from flask import Flask, Response, request
+import requests
+from flask import Flask, Response, abort, jsonify, request
 from flask_sock import Sock
 from PIL import Image
 
@@ -23,7 +26,8 @@ from shared.stream_jpeg import encode_stream_jpeg  # noqa: E402
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 from bg_camera import RESOLUTION, BgCamera  # noqa: E402
-from calibration import CalibrationSession  # noqa: E402
+import calibrations  # noqa: E402
+from calibration import ACTIVE_CAL_PATH, DATA_DIR, CalibrationSession  # noqa: E402
 
 PAGES_DIR = Path(__file__).resolve().parent / "templates" / "pages"
 CAMERA_STATUS_HZ = 2  # Stat readouts refresh rate — independent of capture rate
@@ -113,10 +117,75 @@ def calibrate_abort():
     return "", 204
 
 
-@app.route("/calibrate/promote", methods=["POST"])
-def calibrate_promote():
-    ok = calibration_session.promote()
-    return ("", 204) if ok else ("", 409)
+# --- Calibrations page: list, note, make active, delete ---
+#
+# aruco reads shared/camera-cal.yaml once, at startup, so making a
+# calibration active restarts aruco if it's running - through manager's
+# own /services/<name>/restart, the same thing the Services page's
+# button does. If aruco is stopped it stays stopped and reads the new
+# file when next started. See camera-prd.md ("Calibrations page").
+
+MANAGER_BASE_URL = f"http://localhost:{cfg['services']['manager']['port']}"  # server-to-server
+ARUCO_UNIT = cfg["services"]["aruco"]["unit"]
+MANAGER_TIMEOUT_S = 30  # a restart waits for aruco to stop; its frame loop can take a few seconds
+
+
+def _restart_aruco_if_running():
+    """Returns a sentence for the page saying what happened to aruco,
+    and whether that went as intended."""
+    state = subprocess.run(["systemctl", "is-active", ARUCO_UNIT], capture_output=True, text=True).stdout.strip()
+    if state != "active":
+        return True, "aruco isn't running; it will use this calibration when it's next started."
+    try:
+        resp = requests.post(f"{MANAGER_BASE_URL}/services/aruco/restart", timeout=MANAGER_TIMEOUT_S)
+        resp.raise_for_status()
+    except requests.exceptions.RequestException as e:
+        logging.warning("[camera] Couldn't restart aruco through manager: %s", e)
+        return False, (
+            "Couldn't restart aruco (is the manager running?), so it's still using the old calibration. "
+            "Restart aruco from the Services page."
+        )
+    state = subprocess.run(["systemctl", "is-active", ARUCO_UNIT], capture_output=True, text=True).stdout.strip()
+    if state != "active":
+        return False, f"aruco was restarted but is now {state or 'not running'}. Check it on the Services page."
+    return True, "aruco has been restarted and is now using it."
+
+
+def _calibration_error(e):
+    if isinstance(e, calibrations.InvalidName | FileNotFoundError):
+        abort(404)
+    return jsonify(ok=False, reason=str(e)), 409
+
+
+@app.route("/calibrations/<name>/activate", methods=["POST"])
+def calibrations_activate(name):
+    note = (request.get_json(silent=True) or {}).get("note")
+    try:
+        if note is not None:
+            calibrations.write_note(DATA_DIR, name, note)
+        calibrations.activate(DATA_DIR, name, ACTIVE_CAL_PATH)
+    except (calibrations.InvalidName, FileNotFoundError, calibrations.NotFinished) as e:
+        return _calibration_error(e)
+    ok, aruco_msg = _restart_aruco_if_running()
+    return jsonify(ok=ok, active=name, reason=f"{name} is now the active calibration. {aruco_msg}")
+
+
+@app.route("/calibrations/<name>/note", methods=["POST"])
+def calibrations_note(name):
+    try:
+        calibrations.write_note(DATA_DIR, name, (request.get_json(silent=True) or {}).get("note", ""))
+    except (calibrations.InvalidName, FileNotFoundError) as e:
+        return _calibration_error(e)
+    return jsonify(ok=True, reason="Note saved.")
+
+
+@app.route("/calibrations/<name>", methods=["DELETE"])
+def calibrations_delete(name):
+    try:
+        calibrations.delete(DATA_DIR, name, ACTIVE_CAL_PATH, busy_name=calibration_session.busy_session())
+    except (calibrations.InvalidName, FileNotFoundError, calibrations.ActiveCalibration) as e:
+        return _calibration_error(e)
+    return jsonify(ok=True, reason=f"Deleted {name}.")
 
 
 @sock.route("/ws/calibrate")
@@ -131,6 +200,14 @@ def home_context():
     return {"camera_fps": camera_fps}
 
 
+def calibrations_context():
+    return {"sessions": calibrations.list_sessions(DATA_DIR, ACTIVE_CAL_PATH)}
+
+
+def calibrate_context():
+    return {"active_calibration": calibrations.active_name(DATA_DIR, ACTIVE_CAL_PATH)}
+
+
 def config_context():
     return {"resolution": f"{RESOLUTION[0]}x{RESOLUTION[1]}", "camera_fps": camera_fps}
 
@@ -142,6 +219,8 @@ register_pages(
     context_providers={
         "home": home_context,
         "config": config_context,
+        "calibrations": calibrations_context,
+        "calibrate": calibrate_context,
     },
 )
 
