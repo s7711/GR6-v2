@@ -162,6 +162,12 @@ class NavBuffer:
             out[key] = a[key] + f * (b[key] - a[key])
         for key in ("Heading", "Pitch", "Roll"):
             out[key] = _wrap180(a[key] + f * _wrap180(b[key] - a[key]))
+        # Body angular rates (deg/s), for checking motion blur against
+        # reprojection error. Optional: older feeds or a missing field
+        # just leave them out rather than rejecting the sample.
+        for key in ("Wx", "Wy", "Wz"):
+            if a.get(key) is not None and b.get(key) is not None:
+                out[key] = a[key] + f * (b[key] - a[key])
         # Carry the quality fields from the nearer sample rather than
         # blending them — an accuracy figure or a mode number isn't
         # meaningful halfway between two values.
@@ -271,6 +277,9 @@ class Session:
                     "heading_acc": nav.get("HeadingAcc"),
                     "north_acc": nav.get("NorthAcc"),
                     "speed": nav.get("HorizontalSpeed"),
+                    # Body rates, deg/s (x forward, y right, z down); None
+                    # if the feed didn't carry them.
+                    "wx": nav.get("Wx"), "wy": nav.get("Wy"), "wz": nav.get("Wz"),
                 })
 
     def status(self):

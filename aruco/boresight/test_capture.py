@@ -114,6 +114,21 @@ class NavBufferTestCase(unittest.TestCase):
         self.assertAlmostEqual(abs(out["Heading"]), 180.0, places=3)
         self.assertGreater(abs(out["Heading"]), 90.0)  # emphatically not 0
 
+    def test_interpolates_angular_rates_when_present(self):
+        self.buf.add(_nav(100.0, Wx=0.0, Wy=2.0, Wz=10.0), STATUS, TIME_OFFSET)
+        self.buf.add(_nav(100.05, Wx=4.0, Wy=2.0, Wz=-10.0), STATUS, TIME_OFFSET)
+        out = self.buf.at(_t(100.025))
+        self.assertAlmostEqual(out["Wx"], 2.0, places=3)
+        self.assertAlmostEqual(out["Wy"], 2.0, places=3)
+        self.assertAlmostEqual(out["Wz"], 0.0, places=3)
+
+    def test_missing_angular_rates_are_left_out_not_rejected(self):
+        self.buf.add(_nav(100.0), STATUS, TIME_OFFSET)
+        self.buf.add(_nav(100.05), STATUS, TIME_OFFSET)
+        out = self.buf.at(_t(100.025))
+        self.assertIsNotNone(out)
+        self.assertNotIn("Wz", out)
+
     def test_heading_interpolation_stays_in_range(self):
         self.buf.add(_nav(100.0, heading=170.0), STATUS, TIME_OFFSET)
         self.buf.add(_nav(100.05, heading=-170.0), STATUS, TIME_OFFSET)
@@ -283,6 +298,30 @@ class SessionTestCase(unittest.TestCase):
         _header, rows = capture.load_session(self.tmp / "s.jsonl")
         self.assertAlmostEqual(rows[0]["lat"], math.degrees(0.9), places=9)
         self.assertAlmostEqual(rows[0]["lon"], math.degrees(-0.025), places=9)
+
+
+class SessionRatesTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.session = capture.Session(self.tmp / "s.jsonl", [20], 0.097, (0, 0, 0), (0, 0, 0))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _det(self):
+        return {"id": 20, "size": 0.097, "corners": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+    def test_records_the_angular_rates(self):
+        self.session.add(100.0, _nav(100.0, Wx=1.0, Wy=-2.0, Wz=25.0), [self._det()])
+        self.session.close()
+        _header, rows = capture.load_session(self.tmp / "s.jsonl")
+        self.assertEqual((rows[0]["wx"], rows[0]["wy"], rows[0]["wz"]), (1.0, -2.0, 25.0))
+
+    def test_rates_are_none_when_the_feed_has_none(self):
+        self.session.add(100.0, _nav(100.0), [self._det()])
+        self.session.close()
+        _header, rows = capture.load_session(self.tmp / "s.jsonl")
+        self.assertIsNone(rows[0]["wz"])
 
 
 class SessionToObservationsTestCase(unittest.TestCase):
