@@ -467,3 +467,15 @@ own fix (see `navigate-prd.md`'s "Path entry").
 - Job *authoring* UI (a drag-and-reorder step list, etc.) — v1
   jobs are hand-written YAML, same starting point paths themselves
   had before the Edit map page existed.
+
+## Resume (2026-11-30)
+
+Same as missions' Resume. When a job ends partway - a step aborts, a
+step fails to start, or the operator presses Stop - the runner keeps a
+`resume_point`: the step's index and a copy of the step itself. The Run
+page then shows a **Resume** button ("Resume <job>: step 3 (<path>)"),
+and `POST /control/resume` starts the same job again at that step. It
+refuses if the saved job no longer has that same step there (edited
+since), and says to pick a start step instead. Starting any job clears
+the resume point, and a job that finishes leaves none. The "Start from
+step" dropdown still works as before for anything else.

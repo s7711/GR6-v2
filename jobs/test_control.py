@@ -331,6 +331,53 @@ class TestStop(unittest.TestCase):
         self.assertEqual(stub.loaded, ["A"])  # never loaded B
 
 
+class TestResumePoint(unittest.TestCase):
+    def _abort_at_step_1(self, runner, stub):
+        runner.go("m", STEPS)
+        stub.set_status("running")
+        runner.tick()
+        stub.set_status("stopped_ok")
+        runner.tick()  # on to step 1
+        stub.set_status("running")
+        runner.tick()
+        stub.set_status("aborted", "moved only 0.01m in 5.0s (limit 0.10m) - stuck?")
+        runner.tick()
+
+    def test_an_abort_leaves_a_resume_point_at_the_failed_step(self):
+        runner, stub, hw = make_runner()
+        self._abort_at_step_1(runner, stub)
+        self.assertEqual(runner.status()["resume_point"], {"step_index": 1, "step": STEPS[1]})
+
+    def test_a_failed_start_leaves_a_resume_point(self):
+        runner, stub, hw = make_runner()
+        stub.start_result = {"ok": False, "reason": "too far from path start"}
+        runner.go("m", STEPS)
+        self.assertEqual(runner.status()["resume_point"]["step_index"], 0)
+
+    def test_a_stop_partway_leaves_a_resume_point(self):
+        runner, stub, hw = make_runner()
+        runner.go("m", STEPS, 2)
+        runner.stop()
+        self.assertEqual(runner.status()["resume_point"]["step_index"], 2)
+
+    def test_a_stop_when_not_running_leaves_none(self):
+        runner, stub, hw = make_runner()
+        runner.stop()
+        self.assertIsNone(runner.status()["resume_point"])
+
+    def test_starting_again_clears_it_and_finishing_leaves_none(self):
+        runner, stub, hw = make_runner()
+        self._abort_at_step_1(runner, stub)
+        runner.go("m", [{"path": "A"}])
+        self.assertIsNone(runner.status()["resume_point"])
+        stub.set_status("running")
+        runner.tick()
+        stub.set_status("stopped_ok")
+        runner.tick()
+        self.assertEqual(runner.status()["state"], "stopped_ok")
+        self.assertIsNone(runner.status()["resume_point"])
+
+
 class TestStepLog(unittest.TestCase):
     def test_step_log_records_a_successful_step(self):
         runner, stub, hw = make_runner()

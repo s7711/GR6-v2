@@ -100,6 +100,10 @@ class JobRunner:
         self.current_step_index = None
         self.abort_reason = None
         self.step_log = []  # [{"index", "type", "path"/"duration_s"/"heading_deg", "outcome", "reason"}, ...] - this run only
+        # Where a job that ended partway (aborted, or stopped by the
+        # operator) would carry on from: {"step_index", "step"} - see
+        # app.py's /control/resume. Same idea as missions' resume_point.
+        self.resume_point = None
         self.step_deadline = None  # self.now() value a pause/water/fill step completes at
         self._navigate_step_seen_running = False  # see _tick_navigate_step's comment
         self._navigate_step_started_at = None
@@ -120,6 +124,7 @@ class JobRunner:
             self.current_step_index = start_index
             self.state = "running"
             self.abort_reason = None
+            self.resume_point = None
             self.step_log = []
             self.step_deadline = None
         self._start_current_step(start_index)
@@ -134,6 +139,8 @@ class JobRunner:
             step_index = self.current_step_index
             step_type = self._current_step_type()
             step = self.steps[step_index] if step_type is not None else None
+            if self.state == "running" and step is not None:
+                self._set_resume_point(step_index)
             self.state = "idle"
             self.abort_reason = None
             self.step_deadline = None
@@ -149,6 +156,11 @@ class JobRunner:
             self.waterbutt_stop()
         elif step_type == "pause" and step.get("aruco_priority"):
             self.gnss_normal()
+
+    def _set_resume_point(self, step_index: int):
+        """Call while holding self.lock. Keeps the step itself, so a resume
+        can tell if the saved job has been edited since."""
+        self.resume_point = {"step_index": step_index, "step": dict(self.steps[step_index])}
 
     def _current_step_type(self):
         """Call while holding self.lock."""
@@ -339,6 +351,7 @@ class JobRunner:
                 return
             self.state = "aborted"
             self.abort_reason = reason
+            self._set_resume_point(step_index)
             self.step_log.append({"index": step_index, **self._step_summary(step_index), "outcome": outcome, "reason": reason})
 
     def _skip_refused_fill(self, step_index: int, reason: str):
@@ -420,6 +433,7 @@ class JobRunner:
                 reason = nav.get("abort_reason") or f"navigate is unexpectedly {nav_state!r}"
                 self.state = "aborted"
                 self.abort_reason = reason
+                self._set_resume_point(step_index)
                 self.step_log.append({"index": step_index, **self._step_summary(step_index), "outcome": "aborted", "reason": reason})
 
         if next_step_index is not None:
@@ -516,4 +530,5 @@ class JobRunner:
                 "step_count": len(self.steps),
                 "abort_reason": self.abort_reason,
                 "step_log": list(self.step_log),
+                "resume_point": dict(self.resume_point) if self.resume_point else None,
             }

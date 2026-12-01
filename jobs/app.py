@@ -441,6 +441,32 @@ def control_start():
     return jsonify(runner.status())
 
 
+@app.route("/control/resume", methods=["POST"])
+def control_resume():
+    """Carries on a job that ended partway (aborted, or stopped) from
+    runner.resume_point: the step that failed or was stopped. Refuses if
+    the saved job no longer has that step there - it's been edited
+    since. Same as missions' /control/resume."""
+    status = runner.status()
+    if status["state"] == "running":
+        return jsonify({"ok": False, "reason": "a job is already running"})
+    point = status["resume_point"]
+    if not point:
+        return jsonify({"ok": False, "reason": "nothing to resume"})
+    name = status["job_name"]
+    try:
+        job = jobs_module.load_job(JOBS_DIR, name)
+    except (FileNotFoundError, jobs_module.InvalidJobName):
+        return jsonify({"ok": False, "reason": f"job {name!r} no longer exists"})
+    steps = job["steps"]
+    if point["step_index"] >= len(steps) or steps[point["step_index"]] != point["step"]:
+        return jsonify({"ok": False, "reason": "the job has been edited since - choose a start step instead"})
+    _start_new_log(name)
+    _append_log({"event": "job_resume", "start_index": point["step_index"]})
+    runner.go(name, steps, point["step_index"])
+    return jsonify(runner.status())
+
+
 @app.route("/control/stop", methods=["POST"])
 def control_stop():
     _append_log({"event": "operator_stop"})

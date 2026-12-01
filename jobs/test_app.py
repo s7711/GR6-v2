@@ -169,6 +169,33 @@ class JobsAppTestCase(unittest.TestCase):
         self.assertEqual(resp.get_json()["current_step_index"], 1)
         self.assertEqual(self.stub.loaded, ["loop-b"])
 
+    def _abort_partway(self):
+        jobs_module.save_job(app.JOBS_DIR, "front-beds", SAMPLE_STEPS)
+        self.client.post("/control/start", json={"name": "front-beds", "start_index": 1})
+        self.stub.set_status("running")
+        app.runner.tick()
+        self.stub.set_status("aborted", "stuck?")
+        app.runner.tick()
+        self.assertEqual(app.runner.status()["state"], "aborted")
+
+    def test_resume_restarts_the_failed_step(self):
+        self._abort_partway()
+        resp = self.client.post("/control/resume").get_json()
+        self.assertEqual(resp["state"], "running")
+        self.assertEqual(resp["current_step_index"], 1)
+        self.assertEqual(self.stub.loaded, ["loop-b", "loop-b"])
+
+    def test_resume_refuses_if_the_job_was_edited_since(self):
+        self._abort_partway()
+        jobs_module.save_job(app.JOBS_DIR, "front-beds", [SAMPLE_STEPS[0], {"type": "run_path", "path": "loop-c"}])
+        resp = self.client.post("/control/resume").get_json()
+        self.assertFalse(resp["ok"])
+        self.assertIn("edited", resp["reason"])
+
+    def test_resume_with_nothing_to_resume(self):
+        resp = self.client.post("/control/resume").get_json()
+        self.assertEqual(resp, {"ok": False, "reason": "nothing to resume"})
+
     def test_control_start_missing_job_404(self):
         resp = self.client.post("/control/start", json={"name": "does-not-exist"})
         self.assertEqual(resp.status_code, 404)

@@ -22,6 +22,8 @@
         </div>
         <button id="start-btn" class="btn btn-success me-2">Start</button>
         <button id="stop-btn" class="btn btn-danger">Stop</button>
+        <button id="resume-btn" class="btn btn-primary ms-2 d-none">Resume</button>
+        <div id="resume-desc" class="small mt-2 d-none"></div>
         <div id="start-message" class="text-body-secondary small mt-2"></div>
       </div>
     </div>
@@ -174,6 +176,28 @@ document.getElementById("stop-btn").addEventListener("click", () => {
   fetch("/control/stop", { method: "POST" });
 });
 
+// Resume: carries on a job that ended partway (aborted, or stopped) from
+// the step that failed or was stopped. The server holds the resume point
+// (control.py's resume_point) - this only shows it and asks for it. Same
+// as the Missions page's Resume.
+document.getElementById("resume-btn").addEventListener("click", () => {
+  fetch("/control/resume", { method: "POST" }).then((r) => r.json()).then((result) => {
+    document.getElementById("start-message").textContent = result.ok === false ? (result.reason || "Couldn't resume.") : "";
+  });
+});
+
+function showResume(msg) {
+  const rp = msg.resume_point;
+  const show = !!rp && msg.state !== "running";
+  document.getElementById("resume-btn").classList.toggle("d-none", !show);
+  const desc = document.getElementById("resume-desc");
+  desc.classList.toggle("d-none", !show);
+  if (!show) return;
+  const s = rp.step || {};
+  const what = s.path || (s.type ? `${STEP_LABELS[s.type] || s.type}` : "");
+  desc.textContent = `Resume ${msg.job_name}: step ${rp.step_index}${what ? ` (${what})` : ""}`;
+}
+
 function stepDescription(index) {
   const step = currentJobSteps[index];
   if (!step) return "";
@@ -187,6 +211,7 @@ let displayedJobName = null; // whichever job's steps are currently drawn on the
 
 connectWs("/ws/jobs", (msg) => {
   fillFields("stat-", msg);
+  showResume(msg);
   document.getElementById("stat-step-desc").textContent = stepDescription(msg.current_step_index);
   // Same reasoning as navigate's own Run page: jogging while a step is
   // actually driving would fight its auto commands via drive's control
