@@ -622,3 +622,46 @@ day and ~1 deg between days, consistent with a per-power-up INS heading
 bias being absorbed into hpr_cb (see boresight-maths.md). Not yet good
 enough to write to config; the robot is also due to be rebuilt, which
 will change the mount.
+
+## Trimmed fan, any boundary (2026-11-30)
+
+First use in a new area ("Stables"), with the plank by a corner of the
+boundary to make the point. Ben's changes, and what came of them:
+
+- **Boundary: any simple polygon.** `placement.boundary_polygon` takes
+  3 or more points, joins the last back to the first, drops a last
+  point sitting on top of the first (so one path can be both driven and
+  planned from), and refuses only a self-crossing or near-zero-area one.
+  `check_box` (the old marker-placement guidance) also drops a closing
+  point now - the 21 test failures against the recorded 5-point
+  "Boresight limits" were exactly that.
+- **No inner margin.** The boundary was recorded by driving the robot
+  round it, so the robot has already been everywhere up to it.
+- **Approach legs are trimmed to where the camera can see a marker**
+  (and to the boundary), instead of having their ends pulled in towards
+  the plank. Slow driving where nothing can be seen was wasted time.
+  The test is the simulator's own visibility gates, with the active
+  camera calibration (sim.py's built-in camera matrix is the old,
+  July camera's). Ben first proposed stopping at a line square to the
+  plank through its end marker; simulating one pass of the fan as
+  designed showed the far side of one end line giving the most
+  sightings of any part of the route (578, against 374 between the
+  lines), while the far side of the other gave none - so a line would
+  have thrown away the best approach legs on one side and still driven
+  blind on the other. Trimming by visibility does what the line was for.
+- **Retreat legs** (camera facing away, so they never see a marker)
+  stay as fast straight moves from one approach's end to the next one's
+  start. Skipped if shorter than 0.3 m.
+- **13 fan directions** (was 7): the original seven plus one between
+  each pair.
+- **Turns still alternate left/right** (forced via turn_steps), so the
+  xNAV's Kalman filter sees both; balanced to within one.
+- "Fits" now means: at least one approach direction can see the
+  markers, and no retreat leg crosses the boundary (possible in a
+  non-convex polygon). Trimmed or dropped approach directions are
+  normal and reported as such ("N of 13 approach directions used").
+
+First plan in the Stables area: all 13 approach directions usable, 10
+of them trimmed, 25 legs, turns 12 left / 12 right, 45.7 m, about 4.5
+minutes per pass. Marker heights aren't surveyed, so the trimming
+assumes the plank's standard 0.25 m.

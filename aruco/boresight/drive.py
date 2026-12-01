@@ -50,7 +50,7 @@ CLEARANCE_M = 0.5
 # Sector and radii, as studied. r_near is kept off the panel so the robot
 # never drives into the rail; r_far stays inside ArUco's ~4m limit.
 HALF_SECTOR_DEG = 55.0
-FAN_COUNT = 7
+FAN_COUNT = 13  # 7 until 2026-11-30; doubled (the original 7 plus one between each pair) for more viewpoints - Ben
 R_FAR_M = 3.5
 R_NEAR_M = 1.3
 
@@ -192,81 +192,147 @@ def turn_steps(from_heading_deg, to_heading_deg, want_sign, tolerance_deg=8.0):
     return steps
 
 
-def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, inside_margin_m=0.4,
+# A leg is trimmed to the stretch where the camera can see a marker
+# (approach legs) - checked every TRIM_STEP_M along it. Below
+# MIN_LEG_M, a leg isn't worth driving at all.
+TRIM_STEP_M = 0.05
+MIN_LEG_M = 0.8
+MIN_RETREAT_M = 0.3  # shorter than this, the robot just turns onto the next approach
+DEFAULT_DXC_B = (0.0775, 0.002, -0.07)  # config.yaml aruco.camera_extrinsics.d_xc_b
+
+
+def marker_layout(markers, face_bearing_deg, lat0, lon0):
+    """The surveyed markers as a sim.Layout in the box's local frame.
+    The survey gives each marker's position, not its height, so they're
+    taken to be at the plank's standard height."""
+    import layouts
+    import sim
+
+    down = float(layouts.height_to_down(layouts.RECOMMENDED_HEIGHT_M))
+    positions = [[*lla_to_ned(m["lat"], m["lon"], 0.0, lat0, lon0, 0.0)[:2], down] for m in markers]
+    hprs = [[face_bearing_deg - 180.0, 0.0, 0.0]] * len(markers)
+    return sim.Layout([m.get("id", k) for k, m in enumerate(markers)], positions, hprs)
+
+
+def _sees_a_marker(points_ne, heading_deg, layout, hpr_cb, dxc_b, camera):
+    """Boolean mask: from each point, driving along heading_deg, can the
+    camera see at least one marker? Same gates as the simulator (range,
+    obliquity, size, all corners in frame)."""
+    import sim
+
+    n = len(points_ne)
+    pos_n = np.column_stack([points_ne, np.zeros(n)])
+    hpr = np.column_stack([np.full(n, heading_deg), np.zeros(n), np.zeros(n)])
+    camera_matrix, dist_coeffs = camera if camera is not None else (None, None)
+    seen = np.zeros(n, dtype=bool)
+    for k in range(len(layout)):
+        ok, _ = sim.visible(pos_n, hpr, layout, k, np.asarray(hpr_cb, dtype=float),
+                            np.asarray(dxc_b, dtype=float), camera_matrix, dist_coeffs)
+        seen |= ok
+    return seen
+
+
+def _longest_run(mask):
+    """(first, last) index of the longest run of True in mask, or None."""
+    best, start = None, None
+    for i, v in enumerate(list(mask) + [False]):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            if best is None or (i - 1 - start) > (best[1] - best[0]):
+                best = (start, i - 1)
+            start = None
+    return best
+
+
+def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
+              hpr_cb=(0.0, 0.0, 0.0), dxc_b=DEFAULT_DXC_B, camera=None,
               turn_tolerance_deg=8.0, robot_lat=None, robot_lon=None, robot_heading_deg=None):
-    """Turn the chain into (leg_paths, job_steps).
+    """Turn the fan into (leg_paths, job_steps, info).
 
     leg_paths: [(path_name, [point, point]), ...] to save into navigate.
     job_steps: run_path / turn_to_heading, alternating.
 
-    Legs whose ends fall outside the recorded boundary are shortened
-    along their own direction rather than dropped, so the chain stays
-    connected — a gap would leave the robot too far from the next leg's
-    start for navigate's entry check.
+    Rules (Ben, 2026-11-30):
+      * The boundary is any simple polygon (see placement.boundary_polygon)
+        and the robot works right up to it - no inner margin.
+      * Each APPROACH leg (driving in towards the plank, slowly) is
+        trimmed to the stretch where the camera can actually see a marker
+        and that is inside the boundary - driving slowly where nothing
+        can be seen is wasted time. The simulator's own visibility gates
+        decide (see _sees_a_marker), using the active camera calibration.
+        A first idea was to stop at a line square to the plank through
+        its end marker; the simulator showed that would throw away the
+        most useful approach legs on the open side while still driving
+        blind on the other.
+      * RETREAT legs (driving back out, camera facing away) see nothing
+        and stay as they are: straight from where one approach ends to
+        where the next begins, at the faster speed. Reversing would need
+        the path follower to drive backwards, which it doesn't.
+      * Turns between legs alternate left and right, so the xNAV's Kalman
+        filter sees both (see ends_inward_order / turn_steps).
 
-    The chain itself starts wherever leg 0 happens to be, which is
-    nowhere near where Ben actually parks the robot before starting a
-    run — he had to drive it to the start by hand (Ben, 2026-09-16). If
-    the robot's current position/heading are given, a lead-in is
-    prepended: turn towards leg 0's start, run a path to it, then turn
-    onto leg 0's own heading before the first capture leg runs. Omitting
-    the three robot_* arguments keeps the old behaviour (used by tests
-    and anything that only cares about the pattern itself).
+    markers: the survey's markers ([{"id", "lat", "lon"}, ...]). Without
+    them (tests of the pattern alone) three are assumed on the plank's
+    usual 0.5 m spacing.
+    camera: (camera_matrix, dist_coeffs) - the active calibration.
     """
-    info = placement.check_box(box_points)
-    if not info["is_box"]:
-        return None, None, info
+    info = placement.boundary_polygon(box_points)
+    if not info["ok"]:
+        return None, None, {**info, "is_box": False}
 
     lat0, lon0 = info["centroid"]
-    panel_ne = np.array(lla_to_ned(panel_lat, panel_lon, 0.0, lat0, lon0, 0.0)[:2])
     local = info["local"]
-    centre = local.mean(axis=0)
-    shrunk = centre + (local - centre) * (1.0 - inside_margin_m / 3.0)
+    panel_ne = np.array(lla_to_ned(panel_lat, panel_lon, 0.0, lat0, lon0, 0.0)[:2])
+    if markers is None:
+        across = math.radians(face_bearing_deg + 90.0)
+        markers = []
+        for k, offset in enumerate((-0.5, 0.0, 0.5)):
+            ne = panel_ne + offset * np.array([math.cos(across), math.sin(across)])
+            lat, lon = _ne_to_lla(ne, lat0, lon0)
+            markers.append({"id": 20 + k, "lat": lat, "lon": lon})
+    layout = marker_layout(markers, face_bearing_deg, lat0, lon0)
 
-    def inside(point):
-        for i in range(len(shrunk)):
-            a, b = shrunk[i], shrunk[(i + 1) % len(shrunk)]
-            edge = b - a
-            if edge[0] * (point[1] - a[1]) - edge[1] * (point[0] - a[0]) > 0:
-                return False
-        return True
+    chain = build_chain(face_bearing_deg)
+    ideal_legs = [[_ne_to_lla(panel_ne + a, lat0, lon0), _ne_to_lla(panel_ne + b, lat0, lon0)] for a, b in chain]
 
-    def pull_inside(point):
-        if inside(point):
-            return point
-        direction = point - panel_ne
-        radius = float(np.linalg.norm(direction))
-        if radius < 1e-6:
-            return point
-        direction /= radius
-        while radius > 0.5:
-            radius -= 0.1
-            candidate = panel_ne + direction * radius
-            if inside(candidate):
-                return candidate
-        return None
-
-    leg_paths, steps, pulled_in, dropped = [], [], 0, 0
-    ideal_legs = []  # the pattern as designed, before any clipping - for the plan view
-    turn_signs = []
-    previous_end, previous_heading = None, None
-    for index, (start, end) in enumerate(build_chain(face_bearing_deg)):
-        ideal_legs.append([_ne_to_lla(panel_ne + start, lat0, lon0), _ne_to_lla(panel_ne + end, lat0, lon0)])
-        s = pull_inside(panel_ne + start)
-        e = pull_inside(panel_ne + end)
-        if s is None or e is None:
+    # Approach legs are the even ones (far -> near; see build_chain).
+    approaches, trimmed, dropped = [], 0, 0
+    for index in range(0, len(chain), 2):
+        a, b = panel_ne + chain[index][0], panel_ne + chain[index][1]
+        length = float(np.linalg.norm(b - a))
+        count = max(2, int(length / TRIM_STEP_M) + 1)
+        samples = a + np.outer(np.linspace(0.0, 1.0, count), b - a)
+        heading = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+        useful = placement.inside_polygon(local, samples) & _sees_a_marker(
+            samples, heading, layout, hpr_cb, dxc_b, camera)
+        run = _longest_run(useful)
+        if run is None or float(np.linalg.norm(samples[run[1]] - samples[run[0]])) < MIN_LEG_M:
             dropped += 1
             continue
-        if not np.allclose(panel_ne + start, s) or not np.allclose(panel_ne + end, e):
-            pulled_in += 1
-        if previous_end is not None:
-            s = previous_end  # keep the chain connected after any shortening
-        if float(np.linalg.norm(e - s)) < 0.8:
-            dropped += 1
-            continue  # too short to be worth a leg of its own
-        name = f"{LEG_PATH_PREFIX} {index:02d}"
-        approaching = float(np.linalg.norm(end)) < float(np.linalg.norm(start))
-        speed = APPROACH_SPEED_MPS if approaching else RETURN_SPEED_MPS
+        if run != (0, count - 1):
+            trimmed += 1
+        approaches.append((index, samples[run[0]], samples[run[1]]))
+
+    # The route: approach, retreat to the next approach's start, approach...
+    legs = []  # (name, start_ne, end_ne, speed)
+    retreats_outside = 0
+    for k, (index, s, e) in enumerate(approaches):
+        if k > 0:
+            prev_end = legs[-1][2]
+            if float(np.linalg.norm(s - prev_end)) >= MIN_RETREAT_M:
+                count = max(2, int(float(np.linalg.norm(s - prev_end)) / TRIM_STEP_M) + 1)
+                line = prev_end + np.outer(np.linspace(0.0, 1.0, count), s - prev_end)
+                if not placement.inside_polygon(local, line).all():
+                    retreats_outside += 1
+                legs.append((f"{LEG_PATH_PREFIX} {index - 1:02d}", prev_end, s, RETURN_SPEED_MPS))
+            else:
+                s = prev_end  # close enough: start the approach where the robot already is
+        legs.append((f"{LEG_PATH_PREFIX} {index:02d}", s, e, APPROACH_SPEED_MPS))
+
+    leg_paths, steps, turn_signs = [], [], []
+    previous_heading = None
+    for name, s, e, speed in legs:
         points = []
         for ne in (s, e):
             lat, lon = _ne_to_lla(ne, lat0, lon0)
@@ -281,7 +347,7 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, inside_margin_
             steps.extend(turn_steps(previous_heading, heading, want, turn_tolerance_deg))
             turn_signs.append(want)
         steps.append({"type": "run_path", "path": name})
-        previous_end, previous_heading = e, heading
+        previous_heading = heading
 
     if leg_paths and robot_lat is not None and robot_lon is not None and robot_heading_deg is not None:
         lead_in_steps = []
@@ -308,16 +374,15 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, inside_margin_
         steps = lead_in_steps + steps
 
     info = dict(info)
-    info["waypoints_pulled_in"] = pulled_in
+    info["is_box"] = True  # kept for callers that still ask; any simple polygon will do now
+    info["approach_count"] = len(approaches)
+    info["approaches_designed"] = len(range(0, len(chain), 2))
+    info["approaches_trimmed"] = trimmed
     info["legs_dropped"] = dropped
+    info["retreats_outside"] = retreats_outside
     info["ideal_legs"] = [[{"lat": a[0], "lon": a[1]}, {"lat": b[0], "lon": b[1]}] for a, b in ideal_legs]
-    info["usable_box"] = [dict(zip(("lat", "lon"), _ne_to_lla(q, lat0, lon0))) for q in shrunk]
-    # The panel itself must be inside the box, or the fan has nowhere to
-    # start from. Same convex-edge test as inside() but on the unshrunk box.
-    info["panel_inside_box"] = all(
-        (local[(i + 1) % len(local)][0] - local[i][0]) * (panel_ne[1] - local[i][1])
-        - (local[(i + 1) % len(local)][1] - local[i][1]) * (panel_ne[0] - local[i][0]) <= 0
-        for i in range(len(local)))
+    info["usable_box"] = [dict(zip(("lat", "lon"), _ne_to_lla(q, lat0, lon0))) for q in local]
+    info["panel_inside_box"] = bool(placement.inside_polygon(local, panel_ne)[0])
     info["clearance_ahead_m"] = float(placement._clearance(local, panel_ne, face_bearing_deg))
     info["leg_count"] = len(leg_paths)
     leg_lengths_m = [

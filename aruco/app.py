@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import requests
 from flask import Flask, Response, abort, jsonify, request
 from flask_sock import Sock
 
@@ -107,6 +108,9 @@ def inject_urls():
         "aruco_ws_url": service_url(browser_host, "aruco", scheme="ws") + "/ws/aruco",
         "drive_ws_url": service_url(browser_host, "drive", scheme="ws") + "/ws/drive",  # battery badge - see sysstatus.js
         "wheelspeed_ws_url": service_url(browser_host, "wheelspeed", scheme="ws") + "/ws/wheelspeed",  # "W" badge - see sysstatus.js
+        # Bore-sight page's "Position the robot": camera's own stream, which
+        # updates faster than this service's /aruco.mjpg (Ben, 2026-11-30).
+        "camera_mjpg_url": service_url(browser_host, "camera") + "/camera.mjpg",
     }
 
 
@@ -335,6 +339,31 @@ def _jpeg_for(frame):
                 frame, camera_cfg["stream_width"], camera_cfg["stream_jpeg_quality"]
             )
         return _jpeg_cache["jpeg"]
+
+
+# Jog pad on the Bore-sight page ("Position the robot", for surveying the
+# markers): passed straight through to navigate, the same way jobs and
+# missions pass theirs - see navigate/jog_move.py.
+NAVIGATE_JOG_URL = f"http://localhost:{cfg['services']['navigate']['port']}"
+NAVIGATE_JOG_TIMEOUT_S = 2.0
+
+
+@app.route("/jog/move", methods=["POST"])
+def jog_move():
+    return _jog_pass_through("/jog/move")
+
+
+@app.route("/jog/release", methods=["POST"])
+def jog_release():
+    return _jog_pass_through("/jog/release")
+
+
+def _jog_pass_through(path):
+    try:
+        resp = requests.post(f"{NAVIGATE_JOG_URL}{path}", json=request.get_json(silent=True) or {}, timeout=NAVIGATE_JOG_TIMEOUT_S)
+    except requests.exceptions.RequestException:
+        abort(502)
+    return resp.content, resp.status_code, {"Content-Type": "application/json"}
 
 
 @app.route("/aruco.mjpg")
@@ -625,7 +654,17 @@ def boresight_runs_log():
     return jsonify(boresight.log_run(body["session"], notes=body.get("notes", "")))
 
 
-register_pages(app, PAGES_DIR, index_slug="home")
+NAVIGATE_PATHS_DIR = Path(__file__).resolve().parent.parent / cfg["services"]["navigate"]["paths_dir"]
+
+
+def boresight_context():
+    """The Bore-sight page's "Boundary path" dropdown: navigate's saved
+    paths, newest first (Ben, 2026-11-30: typing the name was a pain)."""
+    files = sorted(NAVIGATE_PATHS_DIR.glob("*.yaml"), key=lambda f: f.stat().st_mtime, reverse=True)
+    return {"path_names": [f.stem for f in files]}
+
+
+register_pages(app, PAGES_DIR, index_slug="home", context_providers={"boresight": boresight_context})
 
 
 if __name__ == "__main__":

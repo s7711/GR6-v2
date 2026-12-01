@@ -13,6 +13,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from shared.geodesy import lla_to_ned  # noqa: E402
 import drive  # noqa: E402
 import layouts  # noqa: E402
 import placement  # noqa: E402
@@ -285,3 +286,71 @@ class CleanupTestCase(unittest.TestCase):
              unittest.mock.patch.object(drive.requests, "delete",
                                         return_value=unittest.mock.Mock(status_code=404)):
             self.assertEqual(driver.cleanup(), {"removed_jobs": [], "removed_paths": []})
+
+
+class TrimmedFanTestCase(unittest.TestCase):
+    """2026-11-30: any simple polygon as the boundary, no inner margin,
+    approach legs trimmed to where the camera can see a marker, twice the
+    fan directions - and still alternating turns."""
+
+    def _square(self, size=8.0, close=False):
+        h = size / 2
+        pts = _as_points([(h, -h), (h, h), (-h, h), (-h, -h)])
+        return pts + [dict(pts[0])] if close else pts
+
+    def _panel(self):
+        # On the south edge of the square, facing north into it.
+        return _as_points([(-3.5, 0.0)])[0]
+
+    def test_a_closing_point_is_ignored(self):
+        p = self._panel()
+        open_legs, _s, _i = drive.build_job(self._square(), 0.0, p["lat"], p["lon"])
+        closed_legs, _s, _i = drive.build_job(self._square(close=True), 0.0, p["lat"], p["lon"])
+        self.assertEqual([n for n, _ in open_legs], [n for n, _ in closed_legs])
+
+    def test_a_self_crossing_boundary_is_refused(self):
+        bow_tie = _as_points([(4, -4), (-4, 4), (4, 4), (-4, -4)])
+        legs, steps, info = drive.build_job(bow_tie, 0.0, 52.235464, -1.460508)
+        self.assertIsNone(legs)
+        self.assertTrue(any("crosses itself" in p for p in info["problems"]))
+
+    def test_fan_has_thirteen_directions(self):
+        p = self._panel()
+        _legs, _steps, info = drive.build_job(self._square(), 0.0, p["lat"], p["lon"])
+        self.assertEqual(info["approaches_designed"], 13)
+
+    def test_every_approach_leg_sees_a_marker_at_both_ends(self):
+        p = self._panel()
+        legs, _steps, info = drive.build_job(self._square(), 0.0, p["lat"], p["lon"])
+        lat0, lon0 = info["centroid"]
+        markers = []
+        for offset in (-0.5, 0.0, 0.5):
+            m = _as_points([(-3.5, offset)])[0]
+            markers.append({"id": len(markers), **m})
+        layout = drive.marker_layout(markers, 0.0, lat0, lon0)
+        approaches = [pts for _n, pts in legs if pts[0]["speed_mps"] == drive.APPROACH_SPEED_MPS]
+        self.assertGreater(len(approaches), 5)
+        for pts in approaches:
+            ends = np.array([lla_to_ned(q["lat"], q["lon"], 0.0, lat0, lon0, 0.0)[:2] for q in pts])
+            heading = math.degrees(math.atan2(ends[1][1] - ends[0][1], ends[1][0] - ends[0][0]))
+            self.assertTrue(drive._sees_a_marker(ends, heading, layout, (0, 0, 0), drive.DEFAULT_DXC_B, None).all())
+
+    def test_turns_still_alternate_left_and_right(self):
+        p = self._panel()
+        _legs, _steps, info = drive.build_job(self._square(), 0.0, p["lat"], p["lon"])
+        self.assertGreater(info["turns_left"], 3)
+        self.assertLessEqual(abs(info["turns_left"] - info["turns_right"]), 1)
+
+    def test_works_in_a_non_convex_boundary_and_stays_inside_it(self):
+        # An L: the square with its north-east quarter missing.
+        ell = _as_points([(4, -4), (4, 0), (0, 0), (0, 4), (-4, 4), (-4, -4)])
+        p = self._panel()
+        legs, _steps, info = drive.build_job(ell, 0.0, p["lat"], p["lon"])
+        self.assertTrue(legs)
+        lat0, lon0 = info["centroid"]
+        for _name, pts in legs:
+            ends = np.array([lla_to_ned(q["lat"], q["lon"], 0.0, lat0, lon0, 0.0)[:2] for q in pts])
+            line = ends[0] + np.outer(np.linspace(0, 1, 50), ends[1] - ends[0])
+            inside = placement.inside_polygon(info["local"], line)
+            if not inside.all():
+                self.assertGreater(info["retreats_outside"], 0)  # reported, not hidden

@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import drive as drive_mod  # noqa: E402
 import layouts  # noqa: E402
+import placement  # noqa: E402
 import service  # noqa: E402
 import sim  # noqa: E402
 
@@ -571,14 +572,17 @@ class RouteCheckTestCase(unittest.TestCase):
         self.assertEqual(self.svc.driver.saved, [])
         self.assertTrue(out["fits"])
         self.assertTrue(out["route"])
-        self.assertEqual(len(out["box"]), len(self.box))
+        self.assertEqual(len(out["box"]), len(placement.drop_closing_point(self.box)))
 
-    def test_panel_outside_the_box_does_not_fit(self):
+    def test_markers_out_of_sight_of_the_box_do_not_fit(self):
+        # Markers just outside the boundary are fine since 2026-11-30 (the
+        # Stables plank sat on the boundary line); these are ~110 m away,
+        # so no approach leg inside the box can see them.
         self.svc.panel = {"lat": self.box[0]["lat"] + 0.001, "lon": self.box[0]["lon"],
                           "face_bearing_deg": 0.0}
         out = self.svc.build_capture_job("Boresight limits", save=False)
         self.assertFalse(out["fits"])
-        self.assertTrue(any("outside" in p for p in out["fit_problems"]))
+        self.assertTrue(any("can see" in p for p in out["fit_problems"]))
 
     def test_run_refuses_a_route_that_does_not_fit(self):
         self.svc.panel = {"lat": self.box[0]["lat"], "lon": self.box[0]["lon"],

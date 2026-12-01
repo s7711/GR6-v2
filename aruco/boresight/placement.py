@@ -58,6 +58,76 @@ def _bearing(from_ne, to_ne):
     return math.degrees(math.atan2(to_ne[1] - from_ne[1], to_ne[0] - from_ne[0]))
 
 
+# A boundary driven round and closed back at its start (Ben records it
+# that way so the same path can be driven): a last point this close to
+# the first is the closing point, not a corner.
+CLOSING_POINT_M = 0.5
+MIN_AREA_M2 = 4.0
+
+
+def drop_closing_point(points):
+    points = list(points)
+    if len(points) >= 4:
+        _lat0, _lon0, local = _local(points)
+        if float(np.linalg.norm(local[-1] - local[0])) < CLOSING_POINT_M:
+            return points[:-1]
+    return points
+
+
+def _segments_cross(p1, p2, q1, q2):
+    """Do segments p1-p2 and q1-q2 properly cross (or touch)?"""
+    def orient(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    d1, d2 = orient(q1, q2, p1), orient(q1, q2, p2)
+    d3, d4 = orient(p1, p2, q1), orient(p1, p2, q2)
+    return (d1 * d2 <= 0) and (d3 * d4 <= 0)
+
+
+def boundary_polygon(points):
+    """The capture boundary as any simple polygon (Ben, 2026-11-30: not
+    just a 4-corner box). The last point joins back to the first; a last
+    point sitting on top of the first is dropped (see CLOSING_POINT_M).
+    Refused only if it has fewer than 3 points or its edges cross.
+
+    Returns {"ok", "problems", "centroid", "local"} - local is Nx2
+    north/east metres about the centroid."""
+    points = drop_closing_point(points)
+    if len(points) < 3:
+        return {"ok": False, "problems": [f"a boundary needs at least 3 points, got {len(points)}"],
+                "centroid": None, "local": None}
+    lat0, lon0, local = _local(points)
+    n = len(local)
+    problems = []
+    area = 0.5 * abs(sum(local[i][0] * local[(i + 1) % n][1] - local[(i + 1) % n][0] * local[i][1]
+                         for i in range(n)))
+    if area < MIN_AREA_M2:
+        problems.append(f"the boundary encloses only {area:.1f} m² - too small to drive a pattern in")
+    for i in range(n):
+        for j in range(i + 1, n):
+            if j == i + 1 or (i == 0 and j == n - 1):
+                continue  # neighbouring edges share a corner
+            if _segments_cross(local[i], local[(i + 1) % n], local[j], local[(j + 1) % n]):
+                problems.append(f"the boundary crosses itself (edge {i} and edge {j})")
+    return {"ok": not problems, "problems": problems, "centroid": (lat0, lon0), "local": local}
+
+
+def inside_polygon(local, pts_ne):
+    """Boolean mask: which of pts_ne (Mx2) are inside the polygon `local`
+    (Nx2, either winding). Ray casting, so it works for any simple
+    polygon, convex or not."""
+    pts = np.atleast_2d(np.asarray(pts_ne, dtype=float))
+    inside = np.zeros(len(pts), dtype=bool)
+    n = len(local)
+    for i in range(n):
+        a, b = local[i], local[(i + 1) % n]
+        crosses = (a[1] > pts[:, 1]) != (b[1] > pts[:, 1])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            n_at = a[0] + (pts[:, 1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        inside ^= crosses & (pts[:, 0] < n_at)
+    return inside
+
+
 def check_box(points):
     """Is this recorded path a box?
 
@@ -71,6 +141,7 @@ def check_box(points):
     fourth edge is corner 3 -> corner 0.
     """
     problems = []
+    points = drop_closing_point(points)
     if len(points) != 4:
         return {"is_box": False, "problems": [f"expected 4 corners, got {len(points)}"],
                 "corners_deg": [], "side_lengths_m": [], "centroid": None,

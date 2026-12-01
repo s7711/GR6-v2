@@ -126,7 +126,7 @@ class BoresightService:
             "corners_deg": [round(c, 1) for c in info["corners_deg"]],
             "side_lengths_m": [round(s, 2) for s in info["side_lengths_m"]],
             "targets": targets,
-            "box": [{"lat": p["lat"], "lon": p["lon"]} for p in points],
+            "box": [{"lat": p["lat"], "lon": p["lon"]} for p in placement.drop_closing_point(points)],
             "marker_size_note": (
                 f"size is the BLACK SQUARE's edge ({self.marker_size} m), not the "
                 "printed sheet including its white border"
@@ -444,8 +444,13 @@ class BoresightService:
         panel = self.panel
         face_bearing = panel["face_bearing_deg"]
 
+        # Approach legs are trimmed to where the camera can see a marker,
+        # so the builder needs the markers, the camera mount and the
+        # active calibration (see drive.build_job).
+        fan_args = {"markers": panel.get("markers"), "hpr_cb": self.hpr_cb, "dxc_b": self.dxc_b,
+                    "camera": self.camera_cal_fn()}
         leg_paths, steps, info = drive_mod.build_job(
-            box_points, face_bearing, panel["lat"], panel["lon"])
+            box_points, face_bearing, panel["lat"], panel["lon"], **fan_args)
         if leg_paths is None:
             return {"error": info["problems"][0] if info.get("problems") else "boundary path is not a box",
                     "problems": info.get("problems", [])}
@@ -463,20 +468,21 @@ class BoresightService:
             # MIN_APPROACH_LEG_M) - diff its output against the plain
             # core job above rather than duplicating that logic here.
             full_legs, full_steps, _ = drive_mod.build_job(
-                box_points, face_bearing, panel["lat"], panel["lon"],
+                box_points, face_bearing, panel["lat"], panel["lon"], **fan_args,
                 robot_lat=robot_lat, robot_lon=robot_lon, robot_heading_deg=robot_heading_deg)
             approach_legs = full_legs[: len(full_legs) - len(leg_paths)]
             approach_steps = full_steps[: len(full_steps) - len(steps)]
 
-        fits = (info["legs_dropped"] == 0 and info["waypoints_pulled_in"] == 0
-                and info["panel_inside_box"])
+        # Since 2026-11-30 legs are trimmed rather than squeezed, so a
+        # trimmed or dropped approach direction is normal, not a misfit.
+        # What doesn't fit is a retreat that would cross the boundary (a
+        # non-convex polygon can cause that), or no usable approach at all.
         problems = []
-        if not info["panel_inside_box"]:
-            problems.append("the markers are outside the boundary")
-        if info["legs_dropped"]:
-            problems.append(f"{info['legs_dropped']} leg(s) don't fit inside the boundary at all")
-        if info["waypoints_pulled_in"]:
-            problems.append(f"{info['waypoints_pulled_in']} leg end(s) had to be pulled inside the boundary")
+        if not info["approach_count"]:
+            problems.append("no approach direction can see the markers from inside the boundary")
+        if info["retreats_outside"]:
+            problems.append(f"{info['retreats_outside']} retreat leg(s) would cross the boundary")
+        fits = not problems
         result = {
             "job_name": drive_mod.JOB_NAME,
             "has_lead_in": bool(approach_steps),
@@ -488,12 +494,14 @@ class BoresightService:
             "turns": info["turn_count"],
             "turns_left": info["turns_left"],
             "turns_right": info["turns_right"],
-            "waypoints_pulled_in": info["waypoints_pulled_in"],
+            "approach_count": info["approach_count"],
+            "approaches_designed": info["approaches_designed"],
+            "approaches_trimmed": info["approaches_trimmed"],
             "legs_dropped": info["legs_dropped"],
             "length_m": round(info["length_m"], 1),
             "minutes_per_pass": round(info["seconds"] / 60.0, 1),
             "face_bearing_deg": face_bearing,
-            "box": [{"lat": p["lat"], "lon": p["lon"]} for p in box_points],
+            "box": [{"lat": p["lat"], "lon": p["lon"]} for p in placement.drop_closing_point(box_points)],
             "ideal_route": info["ideal_legs"],
             "usable_box": info["usable_box"],
             "route": [{"name": name, "points": [{"lat": q["lat"], "lon": q["lon"]} for q in pts]}

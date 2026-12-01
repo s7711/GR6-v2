@@ -164,7 +164,7 @@ def stations_to_poses(stations, dwell_s=3.0, fps=5.0, bump_deg=1.5, rng=None):
     return np.concatenate(t), np.vstack(pos), np.vstack(hpr)
 
 
-def visible(pos_n, hpr, layout, marker_index, hpr_cb, dxc_b):
+def visible(pos_n, hpr, layout, marker_index, hpr_cb, dxc_b, camera_matrix=None, dist_coeffs=None):
     """Boolean mask: can this marker actually be detected from each pose?
 
     Applies the four gates that decide it in practice — range, viewing
@@ -187,8 +187,11 @@ def visible(pos_n, hpr, layout, marker_index, hpr_cb, dxc_b):
     cos_oblique = np.sum(normal * view_dir, axis=1)
     ok &= cos_oblique >= np.cos(np.radians(MAX_OBLIQUE_DEG))
 
+    # The module's own CAMERA_MATRIX is the old (July 2026) camera's - pass
+    # the active calibration where it matters (drive.py's leg trimming).
     corners = model.project(pos_n, hpr, marker_pos, marker_hpr, sizes, hpr_cb, dxc_b,
-                            CAMERA_MATRIX, DIST_COEFFS)
+                            CAMERA_MATRIX if camera_matrix is None else camera_matrix,
+                            DIST_COEFFS if dist_coeffs is None else dist_coeffs)
     # In front of the camera at all? projectPoints happily projects points
     # behind it, which would otherwise pass the in-frame test as a ghost.
     x_C = model.corners_in_camera_frame(pos_n, hpr, marker_pos, marker_hpr, sizes, hpr_cb, dxc_b)

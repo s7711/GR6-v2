@@ -11,7 +11,22 @@
       markers are in the camera's view and hold it still. Survey measures where the plank is
       and which way it faces. <strong>Re-survey whenever the plank moves.</strong>
     </p>
-    <button id="survey-btn" class="btn btn-sm btn-primary">Survey markers</button>
+    <button class="btn btn-sm btn-outline-secondary mb-3" type="button" data-bs-toggle="collapse"
+            data-bs-target="#position-robot" aria-expanded="false">Position the robot (camera + jog)</button>
+    <div class="collapse" id="position-robot">
+      <div class="row g-3 mb-3">
+        <div class="col-md-7">
+          <img id="position-camera" class="img-fluid border rounded" alt="Live camera">
+          <div class="small text-body-secondary mt-1">All three markers need to be in view.</div>
+        </div>
+        <div class="col-md-5 d-flex flex-column align-items-center">
+          <div id="jog-pad"></div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <button id="survey-btn" class="btn btn-sm btn-primary">Survey markers</button>
+    </div>
     <div id="survey-result" class="mt-3"></div>
   </div>
 </div>
@@ -22,7 +37,9 @@
     <div class="row g-2 align-items-end mb-3">
       <div class="col-auto">
         <label class="form-label small mb-0">Boundary path</label>
-        <input id="box-path" class="form-control form-control-sm" value="Boresight limits">
+        <select id="box-path" class="form-select form-select-sm">
+          {% for name in path_names %}<option>{{ name }}</option>{% endfor %}
+        </select>
       </div>
       <div class="col-auto">
         <button id="plan-btn" class="btn btn-sm btn-primary">Plan route</button>
@@ -125,6 +142,29 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/jog.js"></script>
+<script>
+// Boundary path dropdown: remember the last choice; otherwise the newest
+// path with "boundary" or "limits" in its name (the list is newest first).
+const boxPath = document.getElementById("box-path");
+let savedBoxPath = null;
+try { savedBoxPath = localStorage.getItem("boresightBoxPath"); } catch (e) {}
+const boxOptions = [...boxPath.options].map((o) => o.value);
+boxPath.value = boxOptions.includes(savedBoxPath) ? savedBoxPath
+  : (boxOptions.find((n) => /boundary|limits/i.test(n)) || boxOptions[0] || "");
+boxPath.addEventListener("change", () => { try { localStorage.setItem("boresightBoxPath", boxPath.value); } catch (e) {} });
+
+// "Position the robot": camera's own stream (aruco's /aruco.mjpg updated
+// too slowly to aim by). Only connected while the panel is open, so it
+// isn't encoding frames during a capture run.
+const positionPanel = document.getElementById("position-robot");
+const positionCamera = document.getElementById("position-camera");
+positionPanel.addEventListener("show.bs.collapse", () => { positionCamera.src = {{ camera_mjpg_url | tojson }}; });
+// Pointing src at an empty data URL (not just removing it) makes the
+// browser drop the stream connection.
+positionPanel.addEventListener("hidden.bs.collapse", () => { positionCamera.src = "data:,"; });
+createJogPad(document.getElementById("jog-pad"), { moveUrl: "/jog/move", releaseUrl: "/jog/release" });
+</script>
 <script>
 let currentPanel = null;
 let lastSolvedSession = null;
@@ -197,7 +237,6 @@ function routeSvg(r, panel) {
   }).join("");
   return `<svg viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" style="width:100%;max-width:640px;background:var(--bs-tertiary-bg)">
     <polygon points="${pts(r.box)}" fill="none" stroke="#888" stroke-width="0.08"/>
-    <polygon points="${pts(r.usable_box)}" fill="none" stroke="#888" stroke-width="0.04" stroke-dasharray="0.25 0.2"/>
     ${r.ideal_route.map((l) => `<polyline points="${pts(l)}" fill="none" stroke="#d33" stroke-opacity="0.45" stroke-width="0.05"/>`).join("")}
     ${legs}
     ${panel.markers.map((m) => { const q = xy(m);
@@ -211,14 +250,15 @@ function renderRoute(r) {
   const el = document.getElementById("plan-result");
   if (r.error && !r.route) { el.innerHTML = `<div class="alert alert-danger py-2 mb-0">${r.error}</div>`; return; }
   const banner = r.fits
-    ? `<div class="alert alert-success py-2">Route fits inside the boundary
-        (${r.clearance_ahead_m} m clear in front of the markers).</div>`
+    ? `<div class="alert alert-success py-2">Route fits inside the boundary:
+        ${r.approach_count} of ${r.approaches_designed} approach directions can see the markers
+        (${r.approaches_trimmed} shortened to where they can).</div>`
     : `<div class="alert alert-danger py-2"><strong>Route does not fit:</strong>
         ${r.fit_problems.join("; ")}. Move the plank (and re-survey), or tick "run even if clipped".</div>`;
   el.innerHTML = banner + `
     <div class="small text-body-secondary mb-2">
-      ${r.legs} legs, ${r.turns} turns, ${r.length_m} m, about ${r.minutes_per_pass} min per pass.
-      <span class="text-warning">blue = route that will be driven, orange dashed = drive to start, faint red = the pattern as designed (where it differs from blue it was clipped), dashed grey = the inner limit legs are clipped to, solid grey = your boundary, red dots = markers</span>
+      ${r.legs} legs, ${r.turns} turn steps (${r.turns_left} left, ${r.turns_right} right), ${r.length_m} m, about ${r.minutes_per_pass} min per pass.
+      <span class="text-warning">blue = route that will be driven (approach legs stop where the camera can no longer see a marker, or at the boundary), orange dashed = drive to start, faint red = the fan as designed, grey = your boundary, red dots = markers</span>
     </div>
     ${routeSvg(r, currentPanel)}`;
 }
@@ -230,7 +270,7 @@ function renderBuild(b) {
       Job "<strong>${b.job_name}</strong>": ${b.legs} straight legs + ${b.turns} turn-on-the-spot
       steps, ${b.length_m} m, about ${b.minutes_per_pass} min per pass, facing ${b.face_bearing_deg}°.
       Turns forced ${b.turns_left} left / ${b.turns_right} right.
-      ${b.waypoints_pulled_in ? `${b.waypoints_pulled_in} leg end(s) pulled inside the boundary.` : ""}
+      ${b.approach_count} of ${b.approaches_designed} approach directions used, ${b.approaches_trimmed} shortened.
       ${(b.continuity_warnings || []).length ? `<br><span class="text-warning">continuity: ${b.continuity_warnings.join("; ")}</span>` : ""}
     </div>`;
 }
