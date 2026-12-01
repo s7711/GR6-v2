@@ -63,6 +63,7 @@ class _FakeDriver:
         self.started = []        # [job_name, ...] in call order
         self.stopped = 0
         self._idle_results = list(idle_results or [])
+        self.on_wait = None
 
     def save(self, leg_paths, steps, job_name=drive_mod.JOB_NAME):
         self.saved.append({"job_name": job_name, "legs": leg_paths, "steps": steps})
@@ -76,7 +77,11 @@ class _FakeDriver:
         self.stopped += 1
 
     def wait_until_idle(self, should_stop=None):
-        return self._idle_results.pop(0) if self._idle_results else {"state": "idle"}
+        if self.on_wait is not None:
+            self.on_wait()
+        # A job that ran to its end reports "stopped_ok"; "idle" means
+        # someone pressed Stop.
+        return self._idle_results.pop(0) if self._idle_results else {"state": "stopped_ok"}
 
 
 def _service(tmp, nav_payload=None, paths_dir=None):
@@ -405,8 +410,44 @@ class RunLoopSequencingTestCase(unittest.TestCase):
         self.svc._run_loop(passes=4, has_lead_in=True)
         self.assertEqual(self.svc.driver.started, [drive_mod.APPROACH_JOB_NAME])  # no pass ever started
         self.assertEqual(self.svc.run_state["state"], "blocked")
-        self.assertIn("approach failed", self.svc.run_state["message"])
+        self.assertIn("approach aborted", self.svc.run_state["message"])
         self.assertEqual(self.svc.run_state["passes_done"], 0)
+
+
+class RunStopTestCase(unittest.TestCase):
+    """2026-11-30: Stop on the boresight page was overwritten with
+    "pass 2 of 4 done, driving", and a Stop on the jobs page (state
+    "idle", not "aborted") would have been counted as a finished pass
+    and the next pass started."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.svc = _service(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_stop_on_the_jobs_page_does_not_start_the_next_pass(self):
+        self.svc.driver = _FakeDriver(idle_results=[{"state": "stopped_ok"}, {"state": "idle"}])
+        self.svc._run_loop(passes=4, has_lead_in=False)
+        self.assertEqual(self.svc.driver.started, [drive_mod.JOB_NAME, drive_mod.JOB_NAME])
+        self.assertEqual(self.svc.run_state["state"], "stopped")
+        self.assertEqual(self.svc.run_state["passes_done"], 1)
+        self.assertIn("jobs page", self.svc.run_state["message"])
+
+    def test_stop_on_this_page_is_not_overwritten_by_the_run_loop(self):
+        self.svc.driver = _FakeDriver(idle_results=[{"state": "stopped_ok"}, {"state": "idle"}])
+        waits = []
+
+        def stop_during_second_pass():
+            waits.append(1)
+            if len(waits) == 2:
+                self.svc.stop_run()
+        self.svc.driver.on_wait = stop_during_second_pass
+        self.svc._run_loop(passes=4, has_lead_in=False)
+        self.assertEqual(len(self.svc.driver.started), 2)
+        self.assertEqual(self.svc.run_state["state"], "stopped")
+        self.assertEqual(self.svc.run_state["passes_done"], 1)
 
 
 class DetectionRateTestCase(unittest.TestCase):

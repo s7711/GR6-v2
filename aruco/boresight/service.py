@@ -553,9 +553,7 @@ class BoresightService:
                                   "message": "driving to the start"}
                 self.driver.start(job_name=drive_mod.APPROACH_JOB_NAME)
                 approach_final = self.driver.wait_until_idle(should_stop=self._stop.is_set)
-                if approach_final.get("state") == "aborted" or self._stop.is_set():
-                    self.run_state = {"state": "blocked", "passes_done": 0, "passes": passes,
-                                      "message": f"approach failed: {approach_final.get('abort_reason')}"}
+                if self._ended_early(approach_final, 0, passes, "approach"):
                     return
             for i in range(passes):
                 if self._stop.is_set():
@@ -568,15 +566,14 @@ class BoresightService:
                 self.run_state = {"state": "driving", "passes_done": i, "passes": passes,
                                   "message": f"pass {i + 1} of {passes}"}
                 final = self.driver.wait_until_idle(should_stop=self._stop.is_set)
-                if final.get("state") == "aborted":
-                    self.run_state = {"state": "blocked", "passes_done": i + 1, "passes": passes,
-                                      "message": f"job aborted: {final.get('abort_reason')}"}
+                if self._ended_early(final, i, passes, f"pass {i + 1}"):
                     break
                 self.run_state = {"state": "driving", "passes_done": i + 1, "passes": passes,
                                   "message": f"pass {i + 1} of {passes} done"}
             else:
-                self.run_state = {"state": "done", "passes_done": passes, "passes": passes,
-                                  "message": "all passes complete"}
+                if not self._stop.is_set():
+                    self.run_state = {"state": "done", "passes_done": passes, "passes": passes,
+                                      "message": "all passes complete"}
         except Exception as exc:  # noqa: BLE001 - surfaced to the page, not swallowed
             logging.exception("[boresight] Drive loop failed")
             self.run_state = {"state": "error", "message": str(exc),
@@ -587,6 +584,30 @@ class BoresightService:
                 self.driver.stop()
             finally:
                 self.stop_capture()
+
+    def _ended_early(self, final, passes_done, passes, what):
+        """True (and run_state says why) unless the job ran to its end.
+
+        jobs reports an operator stop as "idle", not "aborted", so only
+        "stopped_ok" counts as a finished pass. Treating "idle" as done
+        meant a Stop on the jobs page started the next pass, and a Stop
+        on this page was overwritten with "pass N done" (2026-11-30).
+        """
+        state = final.get("state")
+        if self._stop.is_set():
+            # stop_run has already set run_state; leave it alone.
+            return True
+        if state == "stopped_ok":
+            return False
+        if state == "aborted":
+            message = f"{what} aborted: {final.get('abort_reason')}"
+            run = "blocked"
+        else:
+            message = f"{what} stopped from the jobs page"
+            run = "stopped"
+        self.run_state = {"state": run, "passes_done": passes_done, "passes": passes,
+                          "message": message}
+        return True
 
     def cleanup_generated(self):
         """Remove the legs and jobs that Run / Build job only saved into
