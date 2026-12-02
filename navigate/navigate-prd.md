@@ -1076,7 +1076,8 @@ robot, each a small definite move rather than a speed.
   the way it went.
 - Side wedges (45-135 deg): turn on the spot by 20, 45, 90 or 180 deg
   (TurnRunner, 5 deg tolerance). The robot can't do a 10 deg turn.
-- The back wedge does nothing: the path follower only drives forwards.
+- Back wedge (135-225 deg): straight back 10 cm, 20 cm, 50 cm or 1 m
+  (added 2026-12-02, see below).
 - **Hold to move.** The page re-sends the same move every 150 ms while
   the wedge is held; navigate stops the move if that stops for 0.5 s
   (let go, or wifi lost), and releasing also sends an explicit stop.
@@ -1107,9 +1108,14 @@ Ben's first use ("a lot easier"), to act on later, not yet changed:
 - The ring distances matter less than expected: he stops by lifting his
   finger, so the rings might become something else (speed, or fewer and
   bigger targets).
-- Backwards is needed (he drives from his phone outside). PathRunner
-  only drives forwards, so this needs its own handling - a straight
-  reverse holding heading is the simple version.
+- Backwards is needed (he drives from his phone outside). Done
+  2026-12-02, the simple version: PathRunner only drives forwards, so
+  "back" is its own small loop in jog_move.py (BackRunner). Both wheels
+  reverse at the ring's speed capped at 0.2 m/s, a proportional hold on
+  the heading at the start (0.005 m/s of wheel difference per degree,
+  capped at 0.08), stopping at the same kind of finish line as "go".
+  It stops with an error if the heading gets more than 30 deg off.
+  Real backward path following (for a job) is a separate, bigger job.
 
 ## Stall cutoff abort (2026-11-30)
 

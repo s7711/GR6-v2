@@ -15,6 +15,11 @@ move has finished does nothing more. See navigate-prd.md ("Jog pad").
   whole lookahead.
 - "turn": TurnRunner to (heading now + angle), with a tighter tolerance
   than jobs' turn_to_heading default.
+- "back": straight backwards by distance_m (2026-12-02 - needed to get
+  out of a corner when driving from the phone). PathRunner only drives
+  forwards, so this is its own small loop: both wheels reversing at a
+  slow speed, a proportional heading hold on the heading at the start,
+  and the same finish-line stop as "go".
 
 Commands go to drive's manual endpoint (send_velocity is injected), so
 a jog takes over from a running job exactly as the old joystick did.
@@ -35,6 +40,11 @@ TURN_TOLERANCE_DEG = 5.0
 MAX_GO_DISTANCE_M = 2.0
 MAX_GO_BEARING_DEG = 60.0  # PathRunner's entry check allows entry_max_heading_deg (60)
 MAX_TURN_DEG = 180.0
+MAX_BACK_DISTANCE_M = 1.0
+BACK_MAX_SPEED_MPS = 0.2  # reversing blind - no faster than this
+BACK_HOLD_GAIN = 0.005  # m/s of wheel difference per degree of heading error
+BACK_HOLD_MAX_MPS = 0.08
+BACK_MAX_HEADING_ERROR_DEG = 30.0  # further off than this and something's wrong - stop
 
 
 def go_speed_mps(distance_m):
@@ -46,6 +56,36 @@ def go_speed_mps(distance_m):
     if distance_m <= 0.6:
         return 0.25
     return 0.3
+
+
+class BackRunner:
+    """Straight backwards along the line behind the start, holding the
+    start heading. Same start/step/stop/status shape as the other
+    runners, as far as JogMover needs it."""
+
+    def __init__(self, send_velocity, heading_deg, speed_mps):
+        self.send_velocity = send_velocity
+        self.heading_deg = heading_deg
+        self.speed = speed_mps
+        self.state = "running"
+        self.abort_reason = None
+
+    def step(self, heading_deg):
+        error = geometry.angle_diff(self.heading_deg, heading_deg)  # + means turn clockwise
+        if abs(error) > BACK_MAX_HEADING_ERROR_DEG:
+            self.stop()
+            self.state = "aborted"
+            self.abort_reason = f"heading drifted {error:+.0f} deg while reversing"
+            return
+        # Yaw is clockwise when left > right, whichever way the wheels turn.
+        diff = max(-BACK_HOLD_MAX_MPS, min(BACK_HOLD_MAX_MPS, BACK_HOLD_GAIN * error))
+        self.send_velocity(-self.speed + diff, -self.speed - diff)
+
+    def stop(self):
+        self.send_velocity(0.0, 0.0)
+
+    def status(self):
+        return {"state": self.state, "abort_reason": self.abort_reason}
 
 
 class JogMover:
@@ -114,6 +154,16 @@ class JogMover:
             if not 0 < distance <= MAX_GO_DISTANCE_M or abs(bearing) > MAX_GO_BEARING_DEG:
                 raise ValueError("move out of range")
             self._start_go(distance, bearing, position)
+        elif kind == "back":
+            distance = float(move["distance_m"])
+            if not 0 < distance <= MAX_BACK_DISTANCE_M:
+                raise ValueError("move out of range")
+            speed = min(go_speed_mps(distance), BACK_MAX_SPEED_MPS)
+            course = (position["heading_deg"] + 180.0) % 360.0
+            self._runner = BackRunner(self.send_velocity, position["heading_deg"], speed)
+            self._set_finish(position, course, distance, speed)
+            self._runner.step(position["heading_deg"])
+            self.state = "running"
         elif kind == "turn":
             angle = float(move["angle_deg"])
             if not 0 < abs(angle) <= MAX_TURN_DEG:
@@ -132,7 +182,6 @@ class JogMover:
         course = (heading + bearing) % 360.0
         lookahead = self.path_config["lookahead_distance_m"]
         speed = go_speed_mps(distance)
-        target_lat, target_lon = geometry.project_forward(lat, lon, course, distance)
         end_lat, end_lon = geometry.project_forward(lat, lon, course, distance + lookahead)
         points = [
             {"lat": lat, "lon": lon, "speed_mps": speed, "pump": False, "clearance_m": GO_CLEARANCE_M},
@@ -144,11 +193,16 @@ class JogMover:
         if not result["ok"]:
             raise ValueError(result.get("reason") or "couldn't start")
         self._runner = runner
-        ref = (lat, lon)
+        self._set_finish(position, course, distance, speed)
+        self.state = "running"
+
+    def _set_finish(self, position, course, distance, speed):
+        """A finish line square to `course`, `distance` along it."""
+        ref = (position["lat"], position["lon"])
+        target_lat, target_lon = geometry.project_forward(*ref, course, distance)
         target = geometry.to_local(target_lat, target_lon, *ref)
         unit = (math.cos(math.radians(course)), math.sin(math.radians(course)))
         self._finish = (ref, target, unit, speed * STOP_LEAD_S)
-        self.state = "running"
 
     def step(self, position):
         """Call every control tick. No-op unless a move is running."""
@@ -175,8 +229,11 @@ class JogMover:
                     self._stop_runner()
                     self.state = "done"
                     return
-                self._runner.step(position["lat"], position["lon"], position["heading_deg"],
-                                  position.get("horizontal_accuracy_m"))
+                if isinstance(self._runner, BackRunner):
+                    self._runner.step(position["heading_deg"])
+                else:
+                    self._runner.step(position["lat"], position["lon"], position["heading_deg"],
+                                      position.get("horizontal_accuracy_m"))
             runner_status = self._runner.status()
             if runner_status["state"] == "stopped_ok":
                 self.state = "done"

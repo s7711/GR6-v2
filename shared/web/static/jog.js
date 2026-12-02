@@ -99,8 +99,9 @@ function createJoystick(joystickEl, thumbEl, options) {
 // Rings, centre outwards: 10 cm, 20 cm, 50 cm, 1 m ahead, or turns of
 // 20, 45, 90, 180 deg in the side wedges. Forward wedges: straight
 // (within 15 deg of the nose), "a bit" (15-30, aims 20 deg off) and
-// "more" (30-45, aims 35 deg off). The back wedge does nothing: the
-// path follower only drives forwards.
+// "more" (30-45, aims 35 deg off). The back wedge (135-225) reverses
+// straight back the same distances, slowly, holding the heading
+// (2026-12-02).
 //
 // Usage:
 //   <div id="jog-pad"></div>
@@ -125,6 +126,7 @@ function createJogPad(containerEl, options) {
     { from: -45, to: -30, bearing: -35 },
     { from: 45, to: 135, turn: 1 },
     { from: -135, to: -45, turn: -1 },
+    { from: 135, to: 225, back: true },
   ];
 
   const svgNS = "http://www.w3.org/2000/svg";
@@ -162,7 +164,7 @@ function createJogPad(containerEl, options) {
     svg.appendChild(t);
   }
 
-  // Background disc (the back wedge, inactive) and the robot's nose.
+  // Background disc (shows through the gaps between wedges) and the robot's nose.
   const bg = document.createElementNS(svgNS, "circle");
   bg.setAttribute("cx", c);
   bg.setAttribute("cy", c);
@@ -181,10 +183,15 @@ function createJogPad(containerEl, options) {
       p.style.cursor = "pointer";
       const move = s.turn
         ? { kind: "turn", angle_deg: s.turn * turns[ring] }
+        : s.back
+        ? { kind: "back", distance_m: distances[ring] }
         : { kind: "go", distance_m: distances[ring], bearing_deg: s.bearing };
+      const distanceText = distanceLabels[ring] === "1m" ? "1 m" : distanceLabels[ring] + " cm";
       const label = s.turn
         ? `turn ${turns[ring]}° ${s.turn > 0 ? "right" : "left"}`
-        : `${distanceLabels[ring] === "1m" ? "1 m" : distanceLabels[ring] + " cm"} ${s.bearing === 0 ? "ahead" : `${Math.abs(s.bearing) > 25 ? "more" : "a bit"} ${s.bearing > 0 ? "right" : "left"}`}`;
+        : s.back
+        ? `${distanceText} back`
+        : `${distanceText} ${s.bearing === 0 ? "ahead" : `${Math.abs(s.bearing) > 25 ? "more" : "a bit"} ${s.bearing > 0 ? "right" : "left"}`}`;
       p.dataset.label = label;
       p.jogMove = move;
       svg.appendChild(p);
@@ -194,6 +201,7 @@ function createJogPad(containerEl, options) {
   for (let ring = 0; ring < 4; ring++) {
     const mid = (ringEdges[ring] + ringEdges[ring + 1]) / 2;
     addText(...pt(mid, 0), distanceLabels[ring]);
+    addText(...pt(mid, 180), distanceLabels[ring]);
     addText(...pt(mid, 90), `${turns[ring]}°`);
     addText(...pt(mid, -90), `${turns[ring]}°`);
   }
