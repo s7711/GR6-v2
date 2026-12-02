@@ -665,3 +665,25 @@ First plan in the Stables area: all 13 approach directions usable, 10
 of them trimmed, 25 legs, turns 12 left / 12 right, 45.7 m, about 4.5
 minutes per pass. Marker heights aren't surveyed, so the trimming
 assumes the plank's standard 0.25 m.
+
+## Resume a run (2026-12-02)
+
+On 2026-12-01 the robot stuck in a drain on pass 4 and the run was over:
+the stall blocked the run, the run loop stopped capturing, and jobs' own
+Resume would have driven the rest of the pass with nothing recorded.
+
+The page now shows **Resume** (next to Run and Stop) when a run has been
+blocked, stopped or errored. Free the robot first (jog pad or by hand),
+then press it:
+
+- Capture restarts into the **same session file**, so one run is still
+  one solve. A second header is appended; the loader keeps the first, so
+  the session still shows when the run started, and the counts carry on.
+- jobs resumes the job that stopped (the per-pass job, or the approach)
+  from the step it stopped on, via `/control/resume`, then the remaining
+  passes run as normal.
+- Refused if another job has run in jobs since, or after aruco has been
+  restarted (the run's details are only held in memory).
+
+`resume_run()` in service.py, `POST /boresight/run/resume`, `can_resume`
+in `/boresight/capture/status`; tested in `RunResumeTestCase`.

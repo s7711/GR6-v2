@@ -106,6 +106,8 @@ class BoresightService:
         self.session = None
         self._stop = threading.Event()
         self._thread = None
+        self._run_thread = None
+        self._last_run = None  # {"passes", "has_lead_in", "session_path"} - for resume_run
         self._lock = threading.Lock()
         self.last_result = None
         self.panel = self._load_panel()
@@ -302,13 +304,15 @@ class BoresightService:
 
     # --- capture --------------------------------------------------------
 
-    def start_capture(self):
+    def start_capture(self, append_to=None):
+        """Start a new session file, or carry on in `append_to` (a
+        resumed run), so one run is always one solve."""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return {"error": "already capturing"}
             stamp = datetime.now().strftime("%y%m%d_%H%M%S")
             self.session = capture.Session(
-                self.data_dir / f"{stamp}.jsonl", MARKER_IDS, self.marker_size,
+                append_to or (self.data_dir / f"{stamp}.jsonl"), MARKER_IDS, self.marker_size,
                 self.hpr_cb, self.dxc_b)
             self._stop.clear()
             self._thread = threading.Thread(target=self._capture_loop, daemon=True)
@@ -330,8 +334,10 @@ class BoresightService:
         with self._lock:
             running = self._thread is not None and self._thread.is_alive()
             status = self.session.status() if self.session else None
+        can_resume = (self._last_run is not None and not running
+                      and self.run_state.get("state") in ("blocked", "stopped", "error"))
         return {"running": running, "session": status,
-                "run": dict(self.run_state),
+                "run": dict(self.run_state), "can_resume": can_resume,
                 "nav_buffer": {"samples": len(self.nav_buffer),
                                "span_s": round(self.nav_buffer.span_s(), 2)}}
 
@@ -529,42 +535,91 @@ class BoresightService:
         showed accuracy plateauing."""
         if self.driver is None:
             return {"error": "navigate URL not configured"}
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return {"error": "already running"}
+        if self._busy():
+            return {"error": "already running"}
         built = self.build_capture_job(box_path_name, allow_clipped=allow_clipped)
         if built.get("error"):
             return built
         started = self.start_capture()
         if started.get("error"):
             return started
+        self._last_run = {"passes": passes, "has_lead_in": built["has_lead_in"],
+                          "session_path": self.session.path}
         self.run_state = {"state": "starting", "message": "", "passes_done": 0, "passes": passes}
-        threading.Thread(target=self._run_loop, args=(passes, built["has_lead_in"]), daemon=True).start()
+        self._start_run_thread(passes, built["has_lead_in"])
         return {"built": built, "capture": started}
 
-    def _run_loop(self, passes, has_lead_in):
+    def _busy(self):
+        with self._lock:
+            return any(t is not None and t.is_alive() for t in (self._thread, self._run_thread))
+
+    def _start_run_thread(self, *args):
+        self._run_thread = threading.Thread(target=self._run_loop, args=args, daemon=True)
+        self._run_thread.start()
+
+    def resume_run(self):
+        """Carry on a run that was stopped or blocked (a stall, say)
+        after the robot has been freed: capture restarts into the SAME
+        session file, jobs resumes the job from the step it stopped on,
+        then the remaining passes run as normal.
+
+        jobs' own Resume button isn't enough on its own: by then this
+        loop has stopped capturing, so the rest of the pass would be
+        driven with nothing recorded."""
+        if self.driver is None:
+            return {"error": "navigate URL not configured"}
+        if self._busy():
+            return {"error": "already running"}
+        last = self._last_run
+        state = self.run_state
+        if last is None or state.get("state") not in ("blocked", "stopped", "error"):
+            return {"error": "no stopped run to resume (a run can't be resumed after aruco restarts)"}
+        jobs = self.driver.status()
+        job_name = jobs.get("job_name")
+        if not jobs.get("resume_point") or job_name not in (drive_mod.JOB_NAME, drive_mod.APPROACH_JOB_NAME):
+            return {"error": "jobs has nothing to resume for this run - another job has run since?"}
+        started = self.start_capture(append_to=last["session_path"])
+        if started.get("error"):
+            return started
+        passes_done = state.get("passes_done", 0)
+        self.run_state = {"state": "starting", "message": "resuming", "passes_done": passes_done,
+                          "passes": last["passes"]}
+        self._start_run_thread(last["passes"], last["has_lead_in"], passes_done, job_name)
+        return {"capture": started, "resuming": job_name, "passes_done": passes_done}
+
+    def _start_or_resume(self, job_name, resume, passes_done, passes):
+        """True if jobs is now running it; otherwise run_state says why."""
+        result = self.driver.resume() if resume else self.driver.start(job_name=job_name)
+        if result.get("ok") is False:
+            verb = "resume" if resume else "start"
+            self.run_state = {"state": "blocked", "passes_done": passes_done, "passes": passes,
+                              "message": f"jobs won't {verb}: {result.get('reason')}"}
+            return False
+        return True
+
+    def _run_loop(self, passes, has_lead_in, start_pass=0, resume_job=None):
         try:
-            if has_lead_in:
+            resume_approach = resume_job == drive_mod.APPROACH_JOB_NAME
+            if resume_approach or (has_lead_in and resume_job is None):
                 # One-off: get to the pattern's actual start, wherever the
                 # robot is now. Never repeated - see build_capture_job's
                 # docstring for why folding this into the per-pass job
                 # broke every pass after the first.
                 self.run_state = {"state": "starting", "passes_done": 0, "passes": passes,
                                   "message": "driving to the start"}
-                self.driver.start(job_name=drive_mod.APPROACH_JOB_NAME)
+                if not self._start_or_resume(drive_mod.APPROACH_JOB_NAME, resume_approach, 0, passes):
+                    return
                 approach_final = self.driver.wait_until_idle(should_stop=self._stop.is_set)
                 if self._ended_early(approach_final, 0, passes, "approach"):
                     return
-            for i in range(passes):
+            for i in range(start_pass, passes):
                 if self._stop.is_set():
                     break
-                result = self.driver.start(job_name=drive_mod.JOB_NAME)
-                if result.get("state") not in ("running", None) and result.get("ok") is False:
-                    self.run_state = {"state": "blocked", "passes_done": i, "passes": passes,
-                                      "message": f"jobs won't start: {result.get('reason')}"}
+                resuming = resume_job == drive_mod.JOB_NAME and i == start_pass
+                if not self._start_or_resume(drive_mod.JOB_NAME, resuming, i, passes):
                     break
                 self.run_state = {"state": "driving", "passes_done": i, "passes": passes,
-                                  "message": f"pass {i + 1} of {passes}"}
+                                  "message": f"pass {i + 1} of {passes}" + (" (resumed)" if resuming else "")}
                 final = self.driver.wait_until_idle(should_stop=self._stop.is_set)
                 if self._ended_early(final, i, passes, f"pass {i + 1}"):
                     break

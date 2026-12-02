@@ -233,6 +233,12 @@ class Session:
         self.rejected = {}
         self.frames = 0
         self._lock = threading.Lock()
+        # A resumed run appends to its existing file: carry its counts on.
+        if self.path.exists():
+            _header, rows = load_session(self.path)
+            for r in rows:
+                if int(r["id"]) in self.counts:
+                    self.counts[int(r["id"])] += 1
         self._file = self.path.open("a")
         self._write({
             "type": "header", "started_at": self.started_at,
@@ -313,7 +319,9 @@ def load_session(path):
             continue
         rec = json.loads(line)
         if rec.get("type") == "header":
-            header = rec
+            # A resumed run appends a second header; the first is when
+            # the run actually started.
+            header = header or rec
         elif rec.get("type") == "obs":
             rows.append(rec)
     return header, rows

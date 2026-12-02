@@ -20,6 +20,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+import capture  # noqa: E402
 import drive as drive_mod  # noqa: E402
 import layouts  # noqa: E402
 import placement  # noqa: E402
@@ -64,6 +65,7 @@ class _FakeDriver:
         self.stopped = 0
         self._idle_results = list(idle_results or [])
         self.on_wait = None
+        self.jobs_status = {"state": "idle"}
 
     def save(self, leg_paths, steps, job_name=drive_mod.JOB_NAME):
         self.saved.append({"job_name": job_name, "legs": leg_paths, "steps": steps})
@@ -75,6 +77,13 @@ class _FakeDriver:
 
     def stop(self):
         self.stopped += 1
+
+    def resume(self):
+        self.started.append("resume")
+        return {"state": "running"}
+
+    def status(self):
+        return self.jobs_status
 
     def wait_until_idle(self, should_stop=None):
         if self.on_wait is not None:
@@ -448,6 +457,82 @@ class RunStopTestCase(unittest.TestCase):
         self.assertEqual(len(self.svc.driver.started), 2)
         self.assertEqual(self.svc.run_state["state"], "stopped")
         self.assertEqual(self.svc.run_state["passes_done"], 1)
+
+
+class RunResumeTestCase(unittest.TestCase):
+    """2026-12-01: the robot stuck in a drain on pass 4 and the run was
+    over - jobs' own Resume would have driven the rest with capture off."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.svc = _service(self.tmp)
+        self.svc.driver = _FakeDriver()
+        self.session_path = self.tmp / "data" / "run.jsonl"
+        self.session_path.parent.mkdir(parents=True)
+        self.session_path.write_text(
+            json.dumps({"type": "header", "started_at": 1.0}) + "\n"
+            + json.dumps({"type": "obs", "id": 20}) + "\n")
+        self.svc._last_run = {"passes": 4, "has_lead_in": True, "session_path": self.session_path}
+
+    def tearDown(self):
+        self.svc.stop_capture()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _resume(self):
+        out = self.svc.resume_run()
+        if self.svc._run_thread is not None:
+            self.svc._run_thread.join(timeout=10)
+        return out
+
+    def test_resumes_the_stopped_pass_then_runs_the_rest(self):
+        self.svc.run_state = {"state": "blocked", "passes_done": 3, "passes": 4, "message": "stall"}
+        self.svc.driver.jobs_status = {"state": "idle", "job_name": drive_mod.JOB_NAME,
+                                       "resume_point": {"step_index": 7}}
+        self.assertNotIn("error", self._resume())
+        self.assertEqual(self.svc.driver.started, ["resume"])  # pass 4 only, no approach
+        self.assertEqual(self.svc.run_state["state"], "done")
+
+    def test_resume_mid_run_continues_with_fresh_passes(self):
+        self.svc.run_state = {"state": "blocked", "passes_done": 1, "passes": 4, "message": "stall"}
+        self.svc.driver.jobs_status = {"state": "idle", "job_name": drive_mod.JOB_NAME,
+                                       "resume_point": {"step_index": 2}}
+        self._resume()
+        self.assertEqual(self.svc.driver.started,
+                         ["resume", drive_mod.JOB_NAME, drive_mod.JOB_NAME])
+
+    def test_a_blocked_approach_resumes_the_approach_then_every_pass(self):
+        self.svc.run_state = {"state": "blocked", "passes_done": 0, "passes": 4, "message": "stall"}
+        self.svc.driver.jobs_status = {"state": "idle", "job_name": drive_mod.APPROACH_JOB_NAME,
+                                       "resume_point": {"step_index": 0}}
+        self._resume()
+        self.assertEqual(self.svc.driver.started, ["resume"] + [drive_mod.JOB_NAME] * 4)
+
+    def test_capture_carries_on_in_the_same_session_file(self):
+        self.svc.run_state = {"state": "blocked", "passes_done": 3, "passes": 4, "message": "stall"}
+        self.svc.driver.jobs_status = {"state": "idle", "job_name": drive_mod.JOB_NAME,
+                                       "resume_point": {"step_index": 7}}
+        self._resume()
+        self.assertEqual(Path(self.svc.session.path), self.session_path)
+        self.assertEqual(self.svc.session.counts[20], 1)  # carried on, not reset
+        header, _rows = capture.load_session(self.session_path)
+        self.assertEqual(header["started_at"], 1.0)  # the run's start, not the resume's
+        self.assertEqual(sorted(p.name for p in self.session_path.parent.glob("*.jsonl")), ["run.jsonl"])
+
+    def test_refuses_if_another_job_has_run_since(self):
+        self.svc.run_state = {"state": "blocked", "passes_done": 3, "passes": 4, "message": "stall"}
+        self.svc.driver.jobs_status = {"state": "idle", "job_name": "Stables figure8 x4",
+                                       "resume_point": {"step_index": 1}}
+        self.assertIn("error", self.svc.resume_run())
+        self.assertEqual(self.svc.driver.started, [])
+
+    def test_refuses_a_finished_run(self):
+        self.svc.run_state = {"state": "done", "passes_done": 4, "passes": 4, "message": ""}
+        self.assertIn("error", self.svc.resume_run())
+        self.assertFalse(self.svc.capture_status()["can_resume"])
+
+    def test_status_offers_resume_after_a_block(self):
+        self.svc.run_state = {"state": "blocked", "passes_done": 3, "passes": 4, "message": "stall"}
+        self.assertTrue(self.svc.capture_status()["can_resume"])
 
 
 class DetectionRateTestCase(unittest.TestCase):

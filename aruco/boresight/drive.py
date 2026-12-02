@@ -430,6 +430,11 @@ class JobDriver:
         return requests.post(f"{self.jobs}/control/start", json={"name": job_name},
                              timeout=self.timeout_s).json()
 
+    def resume(self):
+        """jobs' Resume: the last job again, from the step it stopped on."""
+        return requests.post(f"{self.jobs}/control/resume", json={},
+                             timeout=self.timeout_s).json()
+
     def cleanup(self):
         """Delete the paths and jobs this module generates, and nothing else.
 

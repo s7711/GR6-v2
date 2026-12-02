@@ -571,6 +571,11 @@ def boresight_cleanup():
     return jsonify(boresight.cleanup_generated())
 
 
+@app.route("/boresight/run/resume", methods=["POST"])
+def boresight_run_resume():
+    return jsonify(boresight.resume_run())
+
+
 @app.route("/boresight/run/stop", methods=["POST"])
 def boresight_run_stop():
     return jsonify(boresight.stop_run())
