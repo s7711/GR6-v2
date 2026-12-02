@@ -54,6 +54,10 @@ wheelspeed/data/
 # robot's real run data / runtime state, see network-prd.md
 network/data/
 
+# Recordings and the image album - pictures of the house and garden,
+# see recorder/recorder-prd.md
+recorder/data/
+
 # Compiled firmware artifacts — a build output, not source; the .ino is
 # the source of truth, see drive-prd.md
 drive/firmware/arduino/*.hex
