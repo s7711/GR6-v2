@@ -324,6 +324,27 @@ class SessionRatesTestCase(unittest.TestCase):
         self.assertIsNone(rows[0]["wz"])
 
 
+class DualAntennaAngleTestCase(unittest.TestCase):
+    """The xNAV's dual-antenna heading vs IMU (status AtH) goes into every
+    record: it drifted over a day, and INS heading moves with it."""
+
+    def test_carried_from_status_through_to_the_record(self):
+        buf = capture.NavBuffer()
+        buf.add(_nav(100.0), _status(AtH=179.4, AtHAcc=0.05), TIME_OFFSET)
+        buf.add(_nav(100.05), _status(AtH=179.5, AtHAcc=0.05), TIME_OFFSET)
+        nav = buf.at(_t(100.04))
+        self.assertEqual(nav["AtH"], 179.5)  # the nearer sample's, not blended
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            session = capture.Session(tmp / "s.jsonl", [20], 0.097, (0, 0, 0), (0, 0, 0))
+            session.add(100.04, nav, [{"id": 20, "size": 0.097, "corners": [[0, 0], [1, 0], [1, 1], [0, 1]]}])
+            session.close()
+            _header, rows = capture.load_session(tmp / "s.jsonl")
+            self.assertEqual((rows[0]["ath"], rows[0]["ath_acc"]), (179.5, 0.05))
+        finally:
+            shutil.rmtree(tmp)
+
+
 class SessionToObservationsTestCase(unittest.TestCase):
     def test_builds_observations_in_local_ned(self):
         rows = []

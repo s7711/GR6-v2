@@ -51,7 +51,13 @@ REQUIRED_NAV_FIELDS = ("Lat", "Lon", "Alt", "Heading", "Pitch", "Roll", "GpsSeco
 # found. The decoded LOG merges nav and status into one flat record, so
 # the field layout there is no guide to the live feed's.
 STATUS_QUALITY_FIELDS = ("NorthAcc", "EastAcc", "AltAcc", "HeadingAcc",
-                         "GnssPosMode", "GnssAttMode", "InsNavMode")
+                         "GnssPosMode", "GnssAttMode", "InsNavMode",
+                         # The xNAV's estimate of the dual-antenna heading
+                         # relative to the IMU, and its accuracy (deg).
+                         # It drifted 177 -> 178.3 -> 179.5 over one day
+                         # (Ben, 2026-12-03), and INS heading - and so the
+                         # camera's solved heading - moves with it.
+                         "AtH", "AtHAcc")
 
 
 def horizontal_speed(nav):
@@ -286,6 +292,9 @@ class Session:
                     # Body rates, deg/s (x forward, y right, z down); None
                     # if the feed didn't carry them.
                     "wx": nav.get("Wx"), "wy": nav.get("Wy"), "wz": nav.get("Wz"),
+                    # Dual-antenna heading vs the IMU, deg (see
+                    # STATUS_QUALITY_FIELDS); None if not yet decoded.
+                    "ath": nav.get("AtH"), "ath_acc": nav.get("AtHAcc"),
                 })
 
     def status(self):
