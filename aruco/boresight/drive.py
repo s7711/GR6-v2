@@ -4,15 +4,20 @@ This is the robot-control half of the bore-sight job, and it belongs
 here rather than with the operator: Ben plants the markers and puts the
 robot outside, this drives it round the rectangle and produces the data.
 
-The pattern is the one the simulator settled on (see boresight-prd.md):
+The pattern (Ben, 2026-12-03) is a radial fan centred on the panel:
 
-  * "fan" legs, driven straight at the panel from a spread of bearings —
-    azimuth spread is what separates hpr_cb heading from the markers'
-    own headings.
-  * "past" legs, swinging off to one side so the markers sweep out
-    towards the image edge — camera roll displaces an image point by
-    rho.phi, so edge content is where roll is actually measured. Without
-    these, roll comes out at 0.38 deg instead of 0.05.
+  * every capture leg drives straight in at the panel, from an outer
+    radius to an inner one, along one of a set of angles either side of
+    square-on. The markers stay near the middle of the image, so the
+    whole leg is useful, and as the robot closes in the outer markers
+    spread towards the image edges, which is where camera roll shows.
+  * the robot only drives forwards, so between capture legs it drives
+    back out (camera facing away, at the faster speed) to the start of
+    the next one.
+
+It replaced slanted "past" legs (2026-09-16 to 2026-12-02) that, through
+a sequencing slip, all slanted the same way: the markers were always on
+the right of the image and the southern one was mostly out of frame.
 
 Facing comes from placement.marker_targets(), never from layouts.py's
 hard-coded study constant: the two pick opposite ends of the same axis
@@ -47,12 +52,24 @@ APPROACH_SPEED_MPS = 0.12
 RETURN_SPEED_MPS = 0.3
 CLEARANCE_M = 0.5
 
-# Sector and radii, as studied. r_near is kept off the panel so the robot
-# never drives into the rail; r_far stays inside ArUco's ~4m limit.
-HALF_SECTOR_DEG = 55.0
-FAN_COUNT = 13  # 7 until 2026-11-30; doubled (the original 7 plus one between each pair) for more viewpoints - Ben
-R_FAR_M = 3.5
-R_NEAR_M = 1.3
+# The fan's shape. Angles are measured from square-on to the panel (0 =
+# straight in along its facing), positive clockwise seen from above, so
+# the capture legs run in at face_bearing + angle + 180. The inner radius
+# keeps the robot off the plank; the outer stays inside ArUco's ~4 m
+# range. Ben sets these on the page before planning (see fan_settings);
+# these are the defaults.
+FAN_DEFAULTS = {
+    "start_deg": -60.0,
+    "end_deg": 60.0,
+    "step_deg": 10.0,
+    "r_inner_m": 1.2,
+    "r_outer_m": 2.5,
+}
+FAN_LIMITS_DEG = 90.0     # beyond square-on to the plank's own line is behind it
+FAN_MIN_STEP_DEG = 2.0
+FAN_MAX_LEGS = 61
+FAN_MIN_RADIUS_M = 0.5
+FAN_MAX_RADIUS_M = 5.0
 
 LEG_PATH_PREFIX = "Boresight leg"
 JOB_NAME = "Boresight capture"
@@ -83,61 +100,67 @@ def _ne_to_lla(ne, lat0, lon0):
     return lat, lon
 
 
-def ends_inward_order(n):
-    """Bearing indices ordered from both ends of the sector inwards:
-    0, n-1, 1, n-2, ... — so consecutive legs come from opposite sides.
+def fan_settings(raw=None):
+    """(settings, problems): raw merged over FAN_DEFAULTS and checked.
+    problems is empty when the settings can be used."""
+    settings = dict(FAN_DEFAULTS)
+    problems = []
+    for key, value in (raw or {}).items():
+        if key not in FAN_DEFAULTS:
+            continue
+        try:
+            settings[key] = float(value)
+        except (TypeError, ValueError):
+            problems.append(f"{key} is not a number")
+    if problems:
+        return settings, problems
+    start, end, step = settings["start_deg"], settings["end_deg"], settings["step_deg"]
+    inner, outer = settings["r_inner_m"], settings["r_outer_m"]
+    if not (-FAN_LIMITS_DEG <= start < end <= FAN_LIMITS_DEG):
+        problems.append(f"angles must run from start to a larger end, within +/-{FAN_LIMITS_DEG:g} deg")
+    if step < FAN_MIN_STEP_DEG:
+        problems.append(f"step must be at least {FAN_MIN_STEP_DEG:g} deg")
+    elif not problems and len(fan_angles(settings)) > FAN_MAX_LEGS:
+        problems.append(f"more than {FAN_MAX_LEGS} legs - use a bigger step")
+    if not (FAN_MIN_RADIUS_M <= inner < outer <= FAN_MAX_RADIUS_M):
+        problems.append(f"radii must be {FAN_MIN_RADIUS_M:g} m <= inner < outer <= {FAN_MAX_RADIUS_M:g} m")
+    return settings, problems
 
-    This is what makes the turns alternate. Walking the sector
-    monotonically turns the same way at every transition, and the
-    xNAV650 does better when turns aren't all one direction (Ben,
-    2026-09-16 — it's why the warm-up paths are figure-8s).
-    """
-    out, lo, hi = [], 0, n - 1
-    while lo <= hi:
-        out.append(lo)
-        if hi != lo:
-            out.append(hi)
-        lo, hi = lo + 1, hi - 1
-    return out
+
+def fan_angles(settings):
+    """start, start+step, ... up to end (end included when it lands on a
+    step, give or take rounding)."""
+    start, end, step = settings["start_deg"], settings["end_deg"], settings["step_deg"]
+    count = int(math.floor((end - start) / step + 1e-6)) + 1
+    return [start + k * step for k in range(count)]
 
 
-def build_chain(face_bearing_deg):
-    """The capture pattern as a chain of straight legs.
+def drive_order(n):
+    """Order to drive n fan angles in so that each is driven in exactly
+    once and the pass ends next to where it began:
 
-    Each leg ends where the next begins, so the robot can run a leg, turn
-    on the spot to the next leg's bearing, and run again — which is how
-    this is executed (see build_job). That structure is what makes the
-    geometry possible at all.
+      out across the fan on the even indices, back on the odd ones -
+      0, 2, 4, ..., then ..., 5, 3, 1.
 
-    The history matters, because the obvious approaches all fail:
-    alternating between a far ring and a near ring means every vertex
-    reverses radial direction, so the turn is about 180 minus the change
-    in bearing. With only a 110 degree sector the best possible turn is
-    70 degrees, and a constraint search over the whole sequence space
-    found NO ordering that covered all seven bearings while staying under
-    even 110 degrees. Rounding the corners didn't rescue it either: a
-    0.5m fillet on a 154 degree turn needs 2.2m of tangent on each leg,
-    and the legs are shorter than that, so the arcs collapsed and ate 45%
-    of every leg (the path fell from 40m to 12m).
+    Between capture legs the robot drives back out towards the next one,
+    so that outward drive runs roughly along the skipped angle in
+    between. After the last leg (index 1) the closing drive back out to
+    index 0's start is short, so the next pass starts where this one
+    began."""
+    return list(range(0, n, 2)) + list(range(n - 1 - (n % 2 == 1), 0, -2))
 
-    A figure-8 is smooth and perfectly balanced, but scored 12-39 marker
-    observations against the weave's 780: a forward-facing camera on a
-    circle spends most of its time looking away from the middle.
 
-    Turning on the spot between straight legs removes the radius
-    constraint entirely (Ben, 2026-09-16), so the geometry the simulator
-    actually wants becomes driveable as-is.
-    """
-    bearings = np.linspace(face_bearing_deg - HALF_SECTOR_DEG,
-                           face_bearing_deg + HALF_SECTOR_DEG, FAN_COUNT)
-    order = ends_inward_order(FAN_COUNT)
-    sequence = order + list(reversed([FAN_COUNT - 1 - i for i in order]))
-    points = []
-    for k, i in enumerate(sequence):
-        radius = R_FAR_M if k % 2 == 0 else R_NEAR_M
-        a = math.radians(bearings[i])
-        points.append(np.array([radius * math.cos(a), radius * math.sin(a)]))
-    return [(points[i], points[i + 1]) for i in range(len(points) - 1)]
+def build_chain(face_bearing_deg, fan=None):
+    """The capture legs, in driving order, as (outer_ne, inner_ne) pairs
+    relative to the panel: each drives straight in at it."""
+    settings = fan if fan is not None else FAN_DEFAULTS
+    angles = fan_angles(settings)
+    legs = []
+    for i in drive_order(len(angles)):
+        a = math.radians(face_bearing_deg + angles[i])
+        direction = np.array([math.cos(a), math.sin(a)])
+        legs.append((settings["r_outer_m"] * direction, settings["r_inner_m"] * direction))
+    return legs
 
 
 def turn_stats(points):
@@ -247,7 +270,8 @@ def _longest_run(mask):
 
 def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
               hpr_cb=(0.0, 0.0, 0.0), dxc_b=DEFAULT_DXC_B, camera=None,
-              turn_tolerance_deg=8.0, robot_lat=None, robot_lon=None, robot_heading_deg=None):
+              turn_tolerance_deg=8.0, robot_lat=None, robot_lon=None, robot_heading_deg=None,
+              fan=None):
     """Turn the fan into (leg_paths, job_steps, info).
 
     leg_paths: [(path_name, [point, point]), ...] to save into navigate.
@@ -269,8 +293,14 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
         and stay as they are: straight from where one approach ends to
         where the next begins, at the faster speed. Reversing would need
         the path follower to drive backwards, which it doesn't.
-      * Turns between legs alternate left and right, so the xNAV's Kalman
-        filter sees both (see ends_inward_order / turn_steps).
+      * The job is a closed loop (2026-12-03): a last retreat back to the
+        first approach's start and a turn onto its heading, so every pass
+        starts exactly where the one before ended.
+      * Turns between legs alternate right and left, so the xNAV's Kalman
+        filter sees both (see turn_steps). Ben, 2026-12-03: keep it that
+        simple, whichever side of square-on the robot is.
+
+    fan: the fan's shape (see fan_settings); FAN_DEFAULTS when omitted.
 
     markers: the survey's markers ([{"id", "lat", "lon"}, ...]). Without
     them (tests of the pattern alone) three are assumed on the plank's
@@ -293,12 +323,18 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
             markers.append({"id": 20 + k, "lat": lat, "lon": lon})
     layout = marker_layout(markers, face_bearing_deg, lat0, lon0)
 
-    chain = build_chain(face_bearing_deg)
-    ideal_legs = [[_ne_to_lla(panel_ne + a, lat0, lon0), _ne_to_lla(panel_ne + b, lat0, lon0)] for a, b in chain]
+    fan, fan_problems = fan_settings(fan)
+    if fan_problems:
+        return None, None, {**info, "is_box": True, "problems": fan_problems}
+    chain = build_chain(face_bearing_deg, fan)
+    # As designed, before trimming: in, out to the next, in, ... and back
+    # out to the first.
+    corners = [panel_ne + q for leg in chain for q in leg] + [panel_ne + chain[0][0]]
+    ideal_legs = [[_ne_to_lla(p, lat0, lon0), _ne_to_lla(q, lat0, lon0)]
+                  for p, q in zip(corners, corners[1:])]
 
-    # Approach legs are the even ones (far -> near; see build_chain).
     approaches, trimmed, dropped = [], 0, 0
-    for index in range(0, len(chain), 2):
+    for index in range(len(chain)):
         a, b = panel_ne + chain[index][0], panel_ne + chain[index][1]
         length = float(np.linalg.norm(b - a))
         count = max(2, int(length / TRIM_STEP_M) + 1)
@@ -314,21 +350,34 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
             trimmed += 1
         approaches.append((index, samples[run[0]], samples[run[1]]))
 
-    # The route: approach, retreat to the next approach's start, approach...
+    # The route: approach, retreat to the next approach's start, approach,
+    # ... and a last retreat back to the first approach's start. Legs are
+    # numbered in driving order.
     legs = []  # (name, start_ne, end_ne, speed)
     retreats_outside = 0
+
+    def retreat(frm, to):
+        nonlocal retreats_outside
+        count = max(2, int(float(np.linalg.norm(to - frm)) / TRIM_STEP_M) + 1)
+        line = frm + np.outer(np.linspace(0.0, 1.0, count), to - frm)
+        if not placement.inside_polygon(local, line).all():
+            retreats_outside += 1
+        legs.append((f"{LEG_PATH_PREFIX} {len(legs):02d}", frm, to, RETURN_SPEED_MPS))
+
     for k, (index, s, e) in enumerate(approaches):
         if k > 0:
             prev_end = legs[-1][2]
             if float(np.linalg.norm(s - prev_end)) >= MIN_RETREAT_M:
-                count = max(2, int(float(np.linalg.norm(s - prev_end)) / TRIM_STEP_M) + 1)
-                line = prev_end + np.outer(np.linspace(0.0, 1.0, count), s - prev_end)
-                if not placement.inside_polygon(local, line).all():
-                    retreats_outside += 1
-                legs.append((f"{LEG_PATH_PREFIX} {index - 1:02d}", prev_end, s, RETURN_SPEED_MPS))
+                retreat(prev_end, s)
             else:
                 s = prev_end  # close enough: start the approach where the robot already is
-        legs.append((f"{LEG_PATH_PREFIX} {index:02d}", s, e, APPROACH_SPEED_MPS))
+        legs.append((f"{LEG_PATH_PREFIX} {len(legs):02d}", s, e, APPROACH_SPEED_MPS))
+    closes_loop = False
+    if len(legs) > 1:
+        home = legs[0][1]
+        if float(np.linalg.norm(home - legs[-1][2])) >= MIN_RETREAT_M:
+            retreat(legs[-1][2], home)
+            closes_loop = True
 
     leg_paths, steps, turn_signs = [], [], []
     previous_heading = None
@@ -348,6 +397,13 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
             turn_signs.append(want)
         steps.append({"type": "run_path", "path": name})
         previous_heading = heading
+    if closes_loop:
+        # Back onto the first leg's heading, ready for the next pass.
+        s0, e0 = legs[0][1], legs[0][2]
+        first_heading = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
+        want = 1 if ((len(leg_paths) + 1) % 2 == 0) else -1
+        steps.extend(turn_steps(previous_heading, first_heading, want, turn_tolerance_deg))
+        turn_signs.append(want)
 
     if leg_paths and robot_lat is not None and robot_lon is not None and robot_heading_deg is not None:
         lead_in_steps = []
@@ -376,7 +432,9 @@ def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
     info = dict(info)
     info["is_box"] = True  # kept for callers that still ask; any simple polygon will do now
     info["approach_count"] = len(approaches)
-    info["approaches_designed"] = len(range(0, len(chain), 2))
+    info["approaches_designed"] = len(chain)
+    info["fan"] = fan
+    info["closes_loop"] = closes_loop
     info["approaches_trimmed"] = trimmed
     info["legs_dropped"] = dropped
     info["retreats_outside"] = retreats_outside

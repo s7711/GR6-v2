@@ -31,22 +31,70 @@ def _as_points(offsets_ne):
             for n, e in offsets_ne]
 
 
-class EndsInwardOrderTestCase(unittest.TestCase):
-    def test_runs_from_both_ends_inwards(self):
-        self.assertEqual(drive.ends_inward_order(7), [0, 6, 1, 5, 2, 4, 3])
-        self.assertEqual(drive.ends_inward_order(6), [0, 5, 1, 4, 2, 3])
+class FanSettingsTestCase(unittest.TestCase):
+    def test_defaults(self):
+        settings, problems = drive.fan_settings(None)
+        self.assertEqual(problems, [])
+        self.assertEqual(settings, drive.FAN_DEFAULTS)
+
+    def test_partial_settings_fill_from_the_defaults(self):
+        settings, problems = drive.fan_settings({"step_deg": "15", "unknown": 3})
+        self.assertEqual(problems, [])
+        self.assertEqual(settings["step_deg"], 15.0)
+        self.assertEqual(settings["start_deg"], drive.FAN_DEFAULTS["start_deg"])
+        self.assertNotIn("unknown", settings)
+
+    def test_bad_settings_are_refused(self):
+        for raw in ({"start_deg": 30, "end_deg": -30}, {"end_deg": 120}, {"step_deg": 0},
+                    {"step_deg": 0.5}, {"r_inner_m": 3.0}, {"r_outer_m": 9}, {"r_inner_m": "x"}):
+            _settings, problems = drive.fan_settings(raw)
+            self.assertTrue(problems, raw)
+
+    def test_angles_include_the_end_when_it_lands_on_a_step(self):
+        self.assertEqual(drive.fan_angles(drive.FAN_DEFAULTS), list(range(-60, 61, 10)))
+        self.assertEqual(drive.fan_angles({"start_deg": -60, "end_deg": 55, "step_deg": 10}),
+                         list(range(-60, 51, 10)))
+
+
+class DriveOrderTestCase(unittest.TestCase):
+    def test_out_on_the_evens_and_back_on_the_odds(self):
+        self.assertEqual(drive.drive_order(7), [0, 2, 4, 6, 5, 3, 1])
+        self.assertEqual(drive.drive_order(6), [0, 2, 4, 5, 3, 1])
 
     def test_covers_every_index_exactly_once(self):
-        for n in range(1, 12):
-            self.assertEqual(sorted(drive.ends_inward_order(n)), list(range(n)))
+        for n in range(1, 20):
+            self.assertEqual(sorted(drive.drive_order(n)), list(range(n)))
 
-    def test_successive_steps_alternate_direction(self):
-        """A monotonic sweep turns the same way at every transition, which
-        the xNAV650 doesn't like (Ben, 2026-09-16)."""
-        order = drive.ends_inward_order(7)
-        steps = [b - a for a, b in zip(order, order[1:])]
-        for s0, s1 in zip(steps, steps[1:]):
-            self.assertLess(s0 * s1, 0, f"consecutive steps {s0},{s1} go the same way")
+    def test_ends_next_to_where_it_began(self):
+        for n in range(2, 20):
+            self.assertEqual(drive.drive_order(n)[-1], 1)
+
+    def test_consecutive_legs_are_never_far_apart(self):
+        for n in range(2, 20):
+            order = drive.drive_order(n)
+            self.assertLessEqual(max(abs(b - a) for a, b in zip(order, order[1:])), 2)
+
+
+class RadialChainTestCase(unittest.TestCase):
+    """Every capture leg drives straight in at the panel (Ben,
+    2026-12-03). The slanted legs before this all slanted the same way,
+    so the markers were always on the right of the image."""
+
+    def test_every_leg_points_straight_at_the_panel(self):
+        for outer, inner in drive.build_chain(-104.0):
+            heading = math.atan2(inner[1] - outer[1], inner[0] - outer[0])
+            to_panel = math.atan2(-outer[1], -outer[0])
+            self.assertAlmostEqual(heading, to_panel, places=9)
+
+    def test_radii_and_angles_follow_the_settings(self):
+        fan = {**drive.FAN_DEFAULTS, "start_deg": -30, "end_deg": 30, "step_deg": 15,
+               "r_inner_m": 1.0, "r_outer_m": 2.0}
+        chain = drive.build_chain(0.0, fan)
+        angles = sorted(round(math.degrees(math.atan2(o[1], o[0]))) for o, _i in chain)
+        self.assertEqual(angles, [-30, -15, 0, 15, 30])
+        for outer, inner in chain:
+            self.assertAlmostEqual(float(np.linalg.norm(outer)), 2.0)
+            self.assertAlmostEqual(float(np.linalg.norm(inner)), 1.0)
 
 
 class TurnStepsTestCase(unittest.TestCase):
@@ -101,6 +149,24 @@ class BuildJobTestCase(unittest.TestCase):
         way — and turn_to_heading won't do that for us."""
         _legs, _steps, info = self._job()
         self.assertEqual(info["turns_left"], info["turns_right"])
+
+    def test_the_job_is_a_closed_loop(self):
+        """Each pass must end where the next one starts, facing along the
+        first leg, or pass 2 starts somewhere else."""
+        legs, steps, info = self._job()
+        self.assertTrue(info["closes_loop"])
+        self.assertAlmostEqual(legs[-1][1][-1]["lat"], legs[0][1][0]["lat"], places=9)
+        self.assertAlmostEqual(legs[-1][1][-1]["lon"], legs[0][1][0]["lon"], places=9)
+        self.assertEqual(steps[-1]["type"], "turn_to_heading")
+
+    def test_bad_fan_settings_are_refused(self):
+        box = _box_points()
+        info, targets = placement.marker_targets(
+            box, (20, 21, 22), layouts.RECOMMENDED_HEIGHT_M, 0.5, layouts.INS_HEIGHT_M)
+        legs, _steps, info = drive.build_job(box, info["face_bearing_deg"], targets[1]["lat"],
+                                             targets[1]["lon"], fan={"step_deg": 0})
+        self.assertIsNone(legs)
+        self.assertTrue(info["problems"])
 
     def test_legs_form_a_connected_chain(self):
         """Each leg must end where the next begins, or navigate's entry

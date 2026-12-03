@@ -542,9 +542,20 @@ def boresight_panel():
 
 @app.route("/boresight/plan-route", methods=["POST"])
 def boresight_plan_route():
+    """Plan sends the fan's shape too; it's remembered, and Build and
+    Run use the last one planned with."""
     body = request.get_json(force=True)
+    if "fan" in body:
+        fan = boresight.set_fan(body["fan"])
+        if fan.get("error"):
+            return jsonify(fan)
     return jsonify(boresight.build_capture_job(
         body.get("path", "Boresight limits"), save=False))
+
+
+@app.route("/boresight/fan")
+def boresight_fan():
+    return jsonify(boresight.fan_status())
 
 
 @app.route("/boresight/build-path", methods=["POST"])

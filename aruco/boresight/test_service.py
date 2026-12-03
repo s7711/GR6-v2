@@ -340,7 +340,7 @@ class BuildCaptureJobLeadInTestCase(unittest.TestCase):
         shutil.copy2(REAL_BOX, self.tmp / "paths" / "Boresight limits.yaml")
         box = yaml.safe_load(REAL_BOX.read_text())
         # A corner of the recorded boundary is metres from any fan leg
-        # (all within R_FAR_M=3.5m of the panel), so a lead-in is
+        # (all within the fan's outer radius of the panel), so a lead-in is
         # guaranteed to be needed from here.
         self.far_point = box[0]
 
@@ -533,6 +533,38 @@ class RunResumeTestCase(unittest.TestCase):
     def test_status_offers_resume_after_a_block(self):
         self.svc.run_state = {"state": "blocked", "passes_done": 3, "passes": 4, "message": "stall"}
         self.assertTrue(self.svc.capture_status()["can_resume"])
+
+
+class FanSettingsTestCase(unittest.TestCase):
+    """Plan route sends the fan's shape; it's remembered (across
+    restarts too) and Build/Run use the last one planned with."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_defaults_until_set(self):
+        svc = _service(self.tmp)
+        self.assertEqual(svc.fan_status()["settings"], drive_mod.FAN_DEFAULTS)
+
+    def test_set_is_remembered_across_a_restart(self):
+        svc = _service(self.tmp)
+        out = svc.set_fan({**drive_mod.FAN_DEFAULTS, "step_deg": 15})
+        self.assertEqual(out["settings"]["step_deg"], 15.0)
+        self.assertEqual(_service(self.tmp).fan["step_deg"], 15.0)
+
+    def test_bad_settings_are_refused_and_not_saved(self):
+        svc = _service(self.tmp)
+        self.assertIn("error", svc.set_fan({"r_inner_m": 3, "r_outer_m": 2}))
+        self.assertEqual(svc.fan, drive_mod.FAN_DEFAULTS)
+        self.assertFalse((self.tmp / "data" / "fan.json").exists())
+
+    def test_a_corrupt_file_falls_back_to_the_defaults(self):
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data" / "fan.json").write_text("{not json")
+        self.assertEqual(_service(self.tmp).fan, drive_mod.FAN_DEFAULTS)
 
 
 class DetectionRateTestCase(unittest.TestCase):

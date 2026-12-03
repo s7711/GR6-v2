@@ -111,6 +111,7 @@ class BoresightService:
         self._lock = threading.Lock()
         self.last_result = None
         self.panel = self._load_panel()
+        self.fan = self._load_fan()
 
     # --- placement ------------------------------------------------------
 
@@ -208,6 +209,35 @@ class BoresightService:
     @property
     def _panel_file(self):
         return self.data_dir / "panel.json"
+
+    @property
+    def _fan_file(self):
+        return self.data_dir / "fan.json"
+
+    def _load_fan(self):
+        """The fan shape last planned with, so it survives a restart.
+        Anything unreadable or no longer valid falls back to the
+        defaults."""
+        try:
+            raw = json.loads(self._fan_file.read_text())
+        except (OSError, ValueError):
+            raw = None
+        settings, problems = drive_mod.fan_settings(raw)
+        return dict(drive_mod.FAN_DEFAULTS) if problems else settings
+
+    def fan_status(self):
+        return {"settings": self.fan, "defaults": dict(drive_mod.FAN_DEFAULTS)}
+
+    def set_fan(self, raw):
+        """Check and remember the fan shape (Plan route sends it). Build
+        and Run then use whatever was last planned with."""
+        settings, problems = drive_mod.fan_settings(raw)
+        if problems:
+            return {"error": "; ".join(problems)}
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._fan_file.write_text(json.dumps(settings, indent=2))
+        self.fan = settings
+        return self.fan_status()
 
     def _load_panel(self):
         try:
@@ -454,7 +484,7 @@ class BoresightService:
         # so the builder needs the markers, the camera mount and the
         # active calibration (see drive.build_job).
         fan_args = {"markers": panel.get("markers"), "hpr_cb": self.hpr_cb, "dxc_b": self.dxc_b,
-                    "camera": self.camera_cal_fn()}
+                    "camera": self.camera_cal_fn(), "fan": self.fan}
         leg_paths, steps, info = drive_mod.build_job(
             box_points, face_bearing, panel["lat"], panel["lon"], **fan_args)
         if leg_paths is None:
@@ -503,6 +533,7 @@ class BoresightService:
             "approach_count": info["approach_count"],
             "approaches_designed": info["approaches_designed"],
             "approaches_trimmed": info["approaches_trimmed"],
+            "fan": info["fan"],
             "legs_dropped": info["legs_dropped"],
             "length_m": round(info["length_m"], 1),
             "minutes_per_pass": round(info["seconds"] / 60.0, 1),

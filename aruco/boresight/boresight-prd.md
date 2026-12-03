@@ -687,3 +687,44 @@ then press it:
 
 `resume_run()` in service.py, `POST /boresight/run/resume`, `can_resume`
 in `/boresight/capture/status`; tested in `RunResumeTestCase`.
+
+## Radial fan, set on the page (2026-12-03)
+
+Watching runs, Ben saw the markers almost always on the right of the
+image, with the southern one mostly out of frame. The cause was a
+sequencing slip in the old build_chain: every slanted capture leg ran
+from the same side of the fan to the other, so all of them slanted the
+same way, and the "mirrored" second half was the same seven legs again
+in reverse order. 13 designed directions were really 7, all one-handed.
+
+Replaced by Ben's design:
+
+- **Every capture leg drives straight in at the panel**, along one of a
+  set of angles from square-on (0 deg), from an outer radius to an inner
+  one. The markers stay near the middle of the image, and the outer
+  ones spread towards the edges as the robot closes in, which is where
+  camera roll shows.
+- **Set before planning.** Plan route opens a dialog: start angle, end
+  angle, step, inner and outer radius. Defaults -60 to +60 every 10,
+  1.2 m to 2.5 m (closer than the old 1.3-3.5 m). The service saves the
+  last settings planned with (`data/boresight/fan.json`, not the
+  browser), so Build and Run use them whichever device planned; Restore
+  defaults refills the dialog.
+- **Order:** in on every other angle going across the fan, then in on
+  the skipped ones coming back. Each drive back out goes roughly along
+  the skipped angle in between. The job is a **closed loop**: a last
+  drive back out to the first leg's start and a turn onto its heading,
+  so every pass starts exactly where the one before ended.
+- **Turns simply alternate right and left** (Ben: keep it simple; high
+  turn-rate frames can be dropped afterwards, since each record carries
+  Wx/Wy/Wz).
+- Trimming is unchanged: each capture leg is cut to the stretch inside
+  the boundary where the simulator says a marker can be seen. Its
+  MAX_OBLIQUE_DEG (60) drops legs beyond about +/-60 deg, so a 180 deg
+  fan currently plans the same legs as a 120 deg one. That gate is a
+  guess from 2026-09; the capture sessions could measure where
+  detection really fails.
+
+On the Stables boundary with the 2026-12-03 survey the defaults give 13
+capture legs (one shortened by the boundary), 26 legs in all, ~35 m and
+13 turns each way per pass.
