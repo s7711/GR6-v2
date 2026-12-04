@@ -69,6 +69,30 @@ class TurnRunner:
                 return
             self._abort(reason)
 
+    def hold(self, reason):
+        """Called by app.py every tick, instead of step(), while the xNAV
+        is rejecting GNSS (see gnss_hold.py) - same contract as
+        PathRunner.hold(): stop, and stay "running" so jobs simply
+        waits, until app.py goes back to calling step(). No-op unless
+        running.
+
+        Turns used to carry on through a hold, on the grounds that the
+        dual-antenna heading stays good while only the position steps.
+        2026-12-04 10:33 showed otherwise: the xNAV rejected the
+        dual-antenna attitude as well, and a turn finished 8.7deg off.
+
+        The stall window restarts, so the stop isn't taken for being
+        stuck. The next step() turns from whatever heading the settled
+        solution gives."""
+        with self.lock:
+            if self.state != "running":
+                return
+            self._stall_guard.clear()
+            self.last_status["gnss_hold"] = reason
+            self.last_status["left_mps"] = 0.0
+            self.last_status["right_mps"] = 0.0
+        self.send_velocity(0.0, 0.0)
+
     def step(self, robot_heading_deg: float):
         """Call at control_hz while running. No-op if not running."""
         with self.lock:
@@ -106,6 +130,7 @@ class TurnRunner:
                 "heading_error_deg": heading_err,
                 "left_mps": left,
                 "right_mps": right,
+                "gnss_hold": None,
             }
 
     def _abort(self, reason):

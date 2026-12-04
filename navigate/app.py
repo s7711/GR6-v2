@@ -412,12 +412,12 @@ def _track_gnss_hold(position, now):
         _gnss_hold_event = {
             "running": running,
             "path_name": _current_path_name if running == "path" else None,
-            "held_path_run": False,
+            "held_run": False,
         }
         logging.warning(
             "[navigate] xNAV rejecting GNSS (GnssPosReject %s >= %s)%s",
             position.get("gnss_pos_reject"), gnss_hold.threshold,
-            " - holding the path run" if running == "path" else "",
+            f" - holding the {running}" if running else "",
         )
         _write_gnss_hold_event({
             "event": "start", **_gnss_hold_event, "reject": position.get("gnss_pos_reject"),
@@ -434,29 +434,41 @@ def _track_gnss_hold(position, now):
         _gnss_hold_event = {}
 
 
+def _held_for_gnss(run, position, now):
+    """True if `run` (runner or turn_runner) is running and the xNAV is
+    rejecting GNSS: the run is held instead of stepped (stopped, still
+    "running"), and aborted only if things haven't settled within
+    gnss_hold_max_s (jobs has no step timeout of its own, so an event
+    that never settled would otherwise wait forever). False means step
+    it as normal. Jog-pad moves are never held (Ben, 2026-12-04): when
+    GNSS misbehaves, a person may be exactly who needs to move it."""
+    if not (gnss_hold.active and run.status()["state"] == "running"):
+        return False
+    duration_s = gnss_hold.duration_s(now)
+    if duration_s > GNSS_HOLD_MAX_S:
+        run.abort_if_running(
+            f"GNSS still not settled after a {duration_s:.0f}s hold (gnss_hold_max_s {GNSS_HOLD_MAX_S:.0f})"
+        )
+        _write_gnss_hold_event({"event": "gave_up", **_gnss_hold_event, "duration_s": round(duration_s, 1)})
+        return True
+    remaining = gnss_hold.settle_remaining_s(now)
+    if remaining is None:
+        reason = f"xNAV rejecting GNSS (GnssPosReject {position.get('gnss_pos_reject')}) - holding"
+    else:
+        reason = f"GNSS settling - resuming in {remaining:.0f}s"
+    run.hold(reason)
+    _gnss_hold_event["held_run"] = True
+    return True
+
+
 def _step_path_run(position, now):
-    """runner.step(), unless the xNAV is rejecting GNSS - then hold the
-    run instead (stopped, still "running"), and abort it only if things
-    haven't settled within gnss_hold_max_s (jobs has no step timeout of
-    its own, so an event that never settled would otherwise wait
-    forever)."""
-    if gnss_hold.active and runner.status()["state"] == "running":
-        duration_s = gnss_hold.duration_s(now)
-        if duration_s > GNSS_HOLD_MAX_S:
-            runner.abort_if_running(
-                f"GNSS still not settled after a {duration_s:.0f}s hold (gnss_hold_max_s {GNSS_HOLD_MAX_S:.0f})"
-            )
-            _write_gnss_hold_event({"event": "gave_up", **_gnss_hold_event, "duration_s": round(duration_s, 1)})
-            return
-        remaining = gnss_hold.settle_remaining_s(now)
-        if remaining is None:
-            reason = f"xNAV rejecting GNSS (GnssPosReject {position.get('gnss_pos_reject')}) - holding"
-        else:
-            reason = f"GNSS settling - resuming in {remaining:.0f}s"
-        runner.hold(reason)
-        _gnss_hold_event["held_path_run"] = True
-        return
-    runner.step(position["lat"], position["lon"], position["heading_deg"], position["horizontal_accuracy_m"])
+    if not _held_for_gnss(runner, position, now):
+        runner.step(position["lat"], position["lon"], position["heading_deg"], position["horizontal_accuracy_m"])
+
+
+def _step_turn(position, now):
+    if not _held_for_gnss(turn_runner, position, now):
+        turn_runner.step(position["heading_deg"])
 
 
 def _stall_fault_reason():
@@ -506,12 +518,9 @@ def _control_tick():
             runner.abort_if_running("no position - oxts-nav feed is stale/lost")
             state = runner.status()["state"]
     elif _active_kind == "turn":
-        turn_runner.step(position["heading_deg"])
+        _step_turn(position, time.monotonic())
         state = turn_runner.status()["state"]
     else:
-        # Turns aren't held (above): they steer on heading, which the
-        # dual-antenna attitude keeps good through these events - only the
-        # position steps.
         _step_path_run(position, time.monotonic())
         runner.preview(position["lat"], position["lon"], position["heading_deg"])
         state = runner.status()["state"]

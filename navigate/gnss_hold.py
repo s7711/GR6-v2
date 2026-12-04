@@ -1,6 +1,7 @@
 """GNSS-rejection hold (added 2026-10-02, Ben's design): stop a path run
-while the xNAV is refusing GNSS, and only carry on once things have
-settled.
+or a turn while the xNAV is refusing GNSS, and only carry on once things
+have settled. Turns were added, and the threshold lowered from 12 to 4,
+on 2026-12-04.
 
 Why: with the DC motors running, the u-blox sometimes keeps an RTK
 "integer" fix that is actually wrong (an undetected cycle slip or two).
@@ -15,8 +16,8 @@ aborted it on cross-track. Ben has spent a long time on the root cause
 it: navigate stops chasing a position the xNAV itself says is doubtful.
 
 The rule:
-- GnssPosReject reaching `threshold` (12 = ~3s of rejected updates at the
-  u-blox's 4Hz) starts an event.
+- GnssPosReject reaching `threshold` (config; 4 = ~1s of rejected
+  updates at the u-blox's 4Hz) starts an event.
 - The settle timer starts only once GnssPosReject has dropped back to 0 -
   the xNAV's recovery step (and any refix after it) happens around then,
   not while it's still rejecting.
@@ -26,7 +27,7 @@ The rule:
   one.
 
 This class only tracks the state; app.py decides what to do with it (hold
-a path run, log the event, abort if it never settles). Tracked all the
+a path run or turn, log the event, abort if it never settles). Tracked all the
 time, not only during a run, so the event log also counts events that
 happened while the robot was turning or idle.
 """

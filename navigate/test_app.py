@@ -780,7 +780,7 @@ class GnssHoldTestCase(unittest.TestCase):
         self.assertNotEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
         start, end = self._events()
         self.assertEqual(end["event"], "end")
-        self.assertTrue(end["held_path_run"])
+        self.assertTrue(end["held_run"])
         self.assertEqual(end["peak_reject"], 20)
         self.assertGreater(end["duration_s"], 30)
 
@@ -803,15 +803,48 @@ class GnssHoldTestCase(unittest.TestCase):
         self.assertIn("not settled", status["abort_reason"])
         self.assertEqual([e["event"] for e in self._events()], ["start", "gave_up"])
 
-    def test_turns_are_not_held_but_the_event_is_logged(self):
+    def _start_turn(self):
         self._set_position(52.2, -1.5, 0)
-        self.client.post("/control/turn", json={"heading_deg": 90})
+        self.assertTrue(self.client.post("/control/turn", json={"heading_deg": 90}).get_json()["ok"])
         self._tick(0)
-        self._tick(12)
         self.assertEqual(app.turn_runner.status()["state"], "running")
         self.assertNotEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
+
+    def test_rejecting_holds_a_turn_stopped_but_still_running(self):
+        # 2026-12-04 10:33: the xNAV rejected attitude as well as
+        # position, and an unheld turn finished 8.7deg off.
+        self._start_turn()
+        self._tick(12)
+        status = app.turn_runner.status()
+        self.assertEqual(status["state"], "running")  # jobs just waits
+        self.assertIn("rejecting GNSS", status["gnss_hold"])
+        self.assertEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
         [start] = self._events()
         self.assertEqual(start["running"], "turn")
+
+    def test_a_held_turn_resumes_and_is_not_taken_for_being_stuck(self):
+        self._start_turn()
+        self._tick(12)
+        for _ in range(6):
+            self._tick(12, dt=app.CONTROL_CONFIG["stall_check_window_s"])
+        self._tick(0)
+        self._tick(0, dt=31.0)
+        self._tick(0)
+        status = app.turn_runner.status()
+        self.assertEqual(status["state"], "running")
+        self.assertIsNone(status["gnss_hold"])
+        self.assertNotEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
+        start, end = self._events()
+        self.assertTrue(end["held_run"])
+
+    def test_a_turn_hold_that_never_settles_aborts_after_gnss_hold_max_s(self):
+        self._start_turn()
+        self._tick(12)
+        self._tick(15, dt=app.GNSS_HOLD_MAX_S + 1)
+        status = app.turn_runner.status()
+        self.assertEqual(status["state"], "aborted")
+        self.assertIn("not settled", status["abort_reason"])
+        self.assertEqual([e["event"] for e in self._events()], ["start", "gave_up"])
 
     def test_an_event_while_idle_is_logged_too(self):
         self._tick(13)
@@ -819,7 +852,7 @@ class GnssHoldTestCase(unittest.TestCase):
         self._tick(0, dt=31.0)
         start, end = self._events()
         self.assertIsNone(start["running"])
-        self.assertFalse(end["held_path_run"])
+        self.assertFalse(end["held_run"])
 
     def test_gnss_pos_reject_is_in_the_debug_log(self):
         self._start_run()

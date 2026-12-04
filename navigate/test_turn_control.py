@@ -135,3 +135,40 @@ class TestStep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHold(unittest.TestCase):
+    """TurnRunner.hold() - app.py calls it instead of step() while the
+    xNAV is rejecting GNSS (see gnss_hold.py)."""
+
+    def test_hold_is_noop_when_idle(self):
+        runner, recorder = make_runner()
+        runner.hold("rejecting")
+        self.assertEqual(recorder.velocity_calls, [])
+        self.assertEqual(runner.status()["state"], "idle")
+
+    def test_hold_stops_but_stays_running_with_the_reason(self):
+        runner, recorder = make_runner()
+        runner.start(target_heading_deg=90, tolerance_deg=5, robot_heading_deg=0)
+        runner.step(0)
+        self.assertNotEqual(recorder.velocity_calls[-1], (0.0, 0.0))
+        runner.hold("xNAV rejecting GNSS")
+        status = runner.status()
+        self.assertEqual(status["state"], "running")
+        self.assertEqual(status["gnss_hold"], "xNAV rejecting GNSS")
+        self.assertEqual(recorder.velocity_calls[-1], (0.0, 0.0))
+
+    def test_a_long_hold_is_not_taken_for_a_stall_and_turning_resumes(self):
+        clock = FakeClock()
+        runner, recorder = make_runner(clock)
+        runner.start(target_heading_deg=90, tolerance_deg=5, robot_heading_deg=0)
+        runner.step(0)
+        for _ in range(10):  # 50 s held, heading unchanged
+            clock.advance(5.0)
+            runner.hold("rejecting")
+        clock.advance(0.1)
+        runner.step(0)
+        status = runner.status()
+        self.assertEqual(status["state"], "running")
+        self.assertIsNone(status["gnss_hold"])
+        self.assertNotEqual(recorder.velocity_calls[-1], (0.0, 0.0))
