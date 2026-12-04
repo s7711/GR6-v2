@@ -728,3 +728,35 @@ Replaced by Ben's design:
 On the Stables boundary with the 2026-12-03 survey the defaults give 13
 capture legs (one shortened by the boundary), 26 legs in all, ~35 m and
 13 turns each way per pass.
+
+## Result applied (2026-12-04)
+
+Five radial-fan runs (one on 12-03, four on 12-04, all at the stables markers):
+
+| Run | H | P | R | RMS px |
+|---|---|---|---|---|
+| 12-03 | 1.092 | 3.081 | 0.045 | 15.9 |
+| 12-04 #1 | 1.544 | 2.890 | 0.316 | 13.1 |
+| 12-04 #2 (trimmed at a GNSS fault) | 0.925 | 2.832 | -0.222 | 13.8 |
+| 12-04 #3 | 0.741 | 2.647 | -0.233 | 14.8 |
+| 12-04 #4 | 1.298 | 2.881 | 0.280 | 19.4 |
+| **Mean +- standard error** | **1.12 +- 0.14** | **2.86 +- 0.07** | **0.04 +- 0.12** | |
+
+`camera_extrinsics.hpr_cb` is set to `[1.12, 2.86, 0.04]` in the robot's
+`config.yaml`. Each run's heading scatters by about +-0.3 deg, which is the INS
+heading's own wander (its reported accuracy was 0.15-0.2 deg), not the camera.
+Averaging more runs gains little: halving the heading's standard error would
+take about 20 runs. A run-to-run link with the xNAV's dual-antenna angle (AtH,
+now logged with every detection) looked possible after two runs but didn't hold
+up over four.
+
+The standard errors cover only the scatter between runs. Anything common to all
+five isn't included: the marker layout and survey, `d_xc_b`, the camera
+calibration. Excluding the GNSS-hold periods from run 4 changed H by 0.003 deg.
+
+The marker map (markers 10, 11, 12, 17) was surveyed with `hpr_cb` at zero and
+has deliberately **not** been re-surveyed (Ben). Marker 12 is the map origin, and
+re-surveying it could cause more trouble than it fixes. It is re-surveyed only
+if a problem traceable to it shows up.
+
+Redo the bore-sight if the camera or the xNAV is moved.
