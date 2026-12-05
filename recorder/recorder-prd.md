@@ -1,6 +1,41 @@
 # PRD: recorder
 
-Status: brief, 2026-12-02. Nothing built yet.
+Status: brief, 2026-12-02. Stage 1 (recording) built 2026-12-05; the
+curator, album and expiry are stage 2, once there are real recordings
+to tune the scoring on.
+
+### Built (stage 1)
+
+- Trigger, linger, manual switch, disk guard with hysteresis
+  (`min_free_gb` / `resume_free_gb`), R badge (URL injected once in
+  `shared/web.py`'s `use_shared_templates`, so every app gets it on
+  its next restart).
+- Frames at `frame_hz`, scaled from the camera's 1280x960 to 640x480,
+  named `<gps_s>.jpg` (ms). Nav interpolated to each frame's exposure
+  time with `shared/nav_buffer.py` (promoted from the bore-sight
+  capture). A frame whose nav can't be interpolated is kept with
+  `nav: null` and counted.
+- `drive.jsonl` minus the PID tuning constants and firmware strings;
+  `events.jsonl` from navigate's feed plus a 1 Hz poll of jobs' and
+  missions' `/control/status` while recording.
+- NCOM copied `ncom_copy_delay_s` after the end, trimmed to the span
+  by decoding packet GPS times, in a nice-19 thread. Recordings that
+  missed it (a restart) are picked up by the same sweep.
+- A recording left open by a crash is closed on the next start
+  (`stopped_by: interrupted`).
+- Page: status, manual switch, recordings grouped by day (newest day
+  open), each with what ran (mission, jobs, paths) and any problems
+  (aborts, GNSS holds, an unusual end), pinned / backed-up marks. The
+  summary is worked out from `events.jsonl` in the background sweep and
+  kept in `meta.json`.
+- First real use, 2026-12-05 (two "Water stable beds" missions): 34
+  recordings, 4,959 frames, none without nav or dropped, ~580 MB per
+  hour recorded, recorder ~12% of a core.
+- Each path is its own recording, not each job as planned above: the
+  water and fill steps outlast the linger. Left as is (Ben, 2026-12-05):
+  there's no point recording a parked robot. Revisit if the many pieces
+  get in the way; moves that don't go through navigate (the drive page)
+  aren't recorded either, so a motion-based trigger may be the answer.
 
 ## Why
 

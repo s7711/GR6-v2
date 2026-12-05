@@ -256,3 +256,20 @@ services:
     # service directory with a data/logs/ folder (navigate, waterbutt,
     # jobs, missions, drive, ...) at request time, so a new logging
     # service needs no entry here — see viewer-prd.md.
+
+  recorder:
+    unit: robot-recorder.service
+    host: 0.0.0.0
+    port: 8014
+    web_ui: true
+    data_dir: recorder/data      # recordings/ (and later album/) - pictures of the house and garden, git-ignored, see recorder-prd.md
+    frame_hz: 2                  # camera frames saved per second while recording
+    frame_width: 640             # saved size - the camera runs at 1280x960, frames are scaled down
+    frame_height: 480
+    jpeg_quality: 85
+    linger_s: 10                 # a recording ends this long after navigate last ran (or the manual switch went off), so a short pause stays one recording
+    min_free_gb: 3.0             # disk guard: recording stops below this much free space on /, R badge red
+    resume_free_gb: 3.5          # ...and may start again above this. The guard never deletes anything
+    ncom_copy_delay_s: 30        # copy the raw NCOM this long after a recording ends, so oxts-nav has flushed it
+    ncom_margin_s: 5             # extra NCOM kept either side of the recording
+    status_hz: 2

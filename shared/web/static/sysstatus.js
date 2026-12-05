@@ -134,4 +134,20 @@
       wheelspeed.className = "badge " + (msg.gad_enabled ? "text-bg-success" : "text-bg-secondary");
     });
   }
+
+  // Recorder ("R"): green while recording, grey when not, red when the
+  // disk guard has stopped it - see recorder/recorder-prd.md.
+  if (typeof RECORDER_WS_URL !== "undefined" && RECORDER_WS_URL) {
+    connectWsUrl(RECORDER_WS_URL, (msg) => {
+      const recorder = document.getElementById("sys-recorder");
+      recorder.textContent = "R";
+      recorder.title = msg.guard_tripped ? "Recorder stopped: disk nearly full"
+        : msg.recording ? `Recording ${msg.current || ""}` : "Recorder idle";
+      recorder.className = "badge " + (
+        msg.guard_tripped ? "text-bg-danger"
+        : msg.recording ? "text-bg-success"
+        : "text-bg-secondary"
+      );
+    });
+  }
 })();

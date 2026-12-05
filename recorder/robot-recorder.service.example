@@ -1,0 +1,15 @@
+[Unit]
+Description=GR6 recorder
+After=network.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/share/GR6-v2
+ExecStart=/home/pi/share/GR6-v2/venv/bin/python3 recorder/app.py
+Restart=no
+# Below navigate, drive, oxts-nav and aruco: a late frame costs nothing,
+# a late control tick does.
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

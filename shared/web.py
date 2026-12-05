@@ -19,8 +19,21 @@ NAV_HIDDEN_COMMENT = re.compile(r"\{#\s*nav:\s*hidden\s*#\}")
 
 
 def use_shared_templates(app):
-    """Let this app's templates extend shared/web/templates/base.html."""
+    """Let this app's templates extend shared/web/templates/base.html.
+
+    Also injects the header's recorder ("R") badge URL, here once rather
+    than in every app's own context processor the way the earlier badges'
+    URLs are (2026-12-05) - so a page gets the badge as soon as its app
+    restarts, with no per-app edit."""
     app.jinja_loader = ChoiceLoader([app.jinja_loader, FileSystemLoader(SHARED_TEMPLATES)])
+
+    @app.context_processor
+    def _shared_badge_urls():
+        from flask import request
+        services = load_config()["services"]
+        if "recorder" not in services:
+            return {}
+        return {"recorder_ws_url": service_url(request.host.split(":")[0], "recorder", scheme="ws") + "/ws/recorder"}
 
 
 def use_shared_static(app):

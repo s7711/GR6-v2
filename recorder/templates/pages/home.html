@@ -1,0 +1,218 @@
+{# title: Home #}
+{% extends "base.html" %}
+{% block title %}GR6 — Recorder{% endblock %}
+
+{% block content %}
+<div class="row g-3">
+  <div class="col-12 col-md-6">
+    <div class="card">
+      <div class="card-body">
+        <div class="mb-2">
+          <span id="rec-state" class="badge text-bg-secondary fs-6">—</span>
+          <span id="rec-current" class="ms-2"></span>
+        </div>
+        <div id="rec-reason" class="text-body-secondary small mb-3"></div>
+        <div class="mb-2">Manual recording: <strong id="rec-manual">—</strong></div>
+        <button id="manual-on" class="btn btn-success me-2">Start</button>
+        <button id="manual-off" class="btn btn-danger">Stop</button>
+        <div class="text-body-secondary small mt-2">
+          Recording also starts by itself whenever navigate runs a path or
+          a turn, and ends <span id="linger">{{ linger_s }}</span>s after.
+          The manual switch always starts off after a restart.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-md-6">
+    <div class="card">
+      <div class="card-body">
+        <table class="table table-sm mb-0">
+          <tbody>
+            <tr><th scope="row">Duration</th><td><span id="stat-duration_s">—</span> s</td></tr>
+            <tr><th scope="row">Frames</th><td><span id="stat-frames">—</span></td></tr>
+            <tr><th scope="row">Frames without nav</th><td><span id="stat-frames_without_nav">—</span></td></tr>
+            <tr><th scope="row">Frame data</th><td><span id="stat-megabytes">—</span> MB</td></tr>
+            <tr><th scope="row">Free space</th><td><span id="stat-free_gb">—</span> GB (stops below <span id="stat-min_free_gb">—</span> GB)</td></tr>
+            <tr><th scope="row">navigate</th><td><span id="stat-navigate_state">—</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card mt-3">
+  <div class="card-body">
+    <h6 class="card-title">Recordings</h6>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Name</th><th>What ran</th><th>Length</th><th>Frames</th><th>No nav</th><th>NCOM</th>
+            <th>Size</th><th>Pinned</th><th>Backed up</th>
+          </tr>
+        </thead>
+        <tbody id="recordings"><tr><td colspan="9" class="text-body-secondary">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="text-body-secondary small mt-2">
+      Click a day to open or close it. "What ran" fills in within half a
+      minute of a recording ending.
+      Recordings are in <code>recorder/data/recordings/</code> on the share.
+      Back them up by copying folders to the desktop, then mark them here.
+      Nothing is deleted yet: the curator and expiry come next
+      (see recorder-prd.md).
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function post(url, body) {
+  return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+document.getElementById("manual-on").addEventListener("click", () => post("/manual", { enabled: true }));
+document.getElementById("manual-off").addEventListener("click", () => post("/manual", { enabled: false }));
+
+connectWs("/ws/recorder", (msg) => {
+  fillFields("stat-", msg);
+  const state = document.getElementById("rec-state");
+  if (msg.guard_tripped) {
+    state.textContent = "Stopped: disk nearly full";
+    state.className = "badge text-bg-danger fs-6";
+  } else if (msg.recording) {
+    state.textContent = "Recording";
+    state.className = "badge text-bg-success fs-6";
+  } else {
+    state.textContent = "Not recording";
+    state.className = "badge text-bg-secondary fs-6";
+  }
+  document.getElementById("rec-current").textContent = msg.current || "";
+  document.getElementById("rec-manual").textContent = msg.manual ? "on" : "off";
+  document.getElementById("rec-reason").textContent = msg.guard_tripped
+    ? "Free some space to record again. The recorder never deletes anything itself."
+    : "";
+});
+
+function fmtLength(meta) {
+  if (meta.end_wall == null || meta.start_wall == null) return "open";
+  const s = Math.round(meta.end_wall - meta.start_wall);
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+function fmtSize(bytes) {
+  if (bytes == null) return "—";
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
+}
+function flagBox(meta, flag) {
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.className = "form-check-input";
+  box.checked = !!meta[flag];
+  box.addEventListener("change", () => post(`/api/recordings/${encodeURIComponent(meta.name)}/flag`, { flag, value: box.checked }));
+  return box;
+}
+
+// "261205_154501" -> "261205"; the newest day starts open, others closed,
+// and a day the user opens or closes stays that way across refreshes.
+const dayOpen = new Map();
+
+function fmtDay(day) {
+  const d = new Date(2000 + +day.slice(0, 2), +day.slice(2, 4) - 1, +day.slice(4, 6));
+  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+function fmtMinutes(seconds) {
+  const m = Math.round(seconds / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`;
+}
+
+function whatRanCell(meta) {
+  const td = document.createElement("td");
+  const s = meta.summary;
+  if (!s) {
+    td.textContent = meta.end_wall == null ? "recording…" : "…";
+    td.className = "text-body-secondary";
+    return td;
+  }
+  const names = [];
+  for (const n of [...s.missions, ...s.jobs, ...s.paths]) if (!names.includes(n)) names.push(n);
+  const what = document.createElement("div");
+  what.textContent = names.length ? names.join(" › ") : (meta.started_by === "manual" ? "manual" : "—");
+  td.appendChild(what);
+  for (const p of s.problems) {
+    const div = document.createElement("div");
+    div.className = "small text-danger";
+    div.textContent = `⚠ ${p}`;
+    td.appendChild(div);
+  }
+  return td;
+}
+
+function recordingRow(meta) {
+  const tr = document.createElement("tr");
+  const ncom = meta.ncom ? (meta.ncom.packets ? fmtSize(meta.ncom.bytes) : "none") : (meta.end_wall ? "pending" : "—");
+  const cells = [meta.name, null, fmtLength(meta), meta.frames ?? "—", meta.frames_without_nav ?? "—", ncom, fmtSize(meta.bytes)];
+  for (const text of cells) {
+    if (text === null) { tr.appendChild(whatRanCell(meta)); continue; }
+    const td = document.createElement("td");
+    td.textContent = text;
+    tr.appendChild(td);
+  }
+  for (const flag of ["pinned", "backed_up"]) {
+    const td = document.createElement("td");
+    td.appendChild(flagBox(meta, flag));
+    tr.appendChild(td);
+  }
+  return tr;
+}
+
+function dayRow(day, metas, open) {
+  const tr = document.createElement("tr");
+  tr.className = "table-secondary";
+  tr.style.cursor = "pointer";
+  const seconds = metas.reduce((t, m) => t + (m.end_wall != null ? m.end_wall - m.start_wall : 0), 0);
+  const bytes = metas.reduce((t, m) => t + (m.bytes || 0), 0);
+  const problems = metas.filter((m) => m.summary && m.summary.problems.length).length;
+  const td = document.createElement("td");
+  td.colSpan = 9;
+  td.textContent = `${open ? "▾" : "▸"} ${fmtDay(day)} — ${metas.length} recording${metas.length === 1 ? "" : "s"}, `
+    + `${fmtMinutes(seconds)}, ${fmtSize(bytes)}` + (problems ? `, ⚠ ${problems} with problems` : "");
+  tr.appendChild(td);
+  tr.addEventListener("click", () => { dayOpen.set(day, !open); render(); });
+  return tr;
+}
+
+let recordings = [];
+
+function render() {
+  const body = document.getElementById("recordings");
+  body.replaceChildren();
+  if (!recordings.length) {
+    body.innerHTML = '<tr><td colspan="9" class="text-body-secondary">No recordings yet.</td></tr>';
+    return;
+  }
+  const days = new Map();  // list is newest first, so days come out newest first too
+  for (const meta of recordings) {
+    const day = meta.name.slice(0, 6);
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(meta);
+  }
+  let first = true;
+  for (const [day, metas] of days) {
+    if (!dayOpen.has(day)) dayOpen.set(day, first);
+    first = false;
+    const open = dayOpen.get(day);
+    body.appendChild(dayRow(day, metas, open));
+    if (open) for (const meta of metas) body.appendChild(recordingRow(meta));
+  }
+}
+
+async function loadRecordings() {
+  recordings = await (await fetch("/api/recordings")).json();
+  render();
+}
+loadRecordings();
+setInterval(loadRecordings, 10000);
+</script>
+{% endblock %}
