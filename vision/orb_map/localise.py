@@ -1,0 +1,219 @@
+"""Replay recorded frames against a landmark map: masked ORB, match to
+the landmarks the INS pose says should be in view, PnP RANSAC with NO
+initial guess (the pose is from vision alone), compare with the INS.
+
+Usage: localise.py <map> [--data NAME | --rec NAME | --after/--before NAME | --job JOB] [--max-sigma M]
+  <map>: map folder; writes replay_<label>.json/.png there and adds the
+    result to its info.json.
+"""
+import argparse
+import json
+import time
+
+import cv2
+import numpy as np
+
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import common as bench  # noqa: E402
+from tracks import recordings_for_job
+
+VIEW_MARGIN_PX = 40
+MAX_RANGE_M = 60.0
+RATIO = 0.8
+RANSAC_PX = 3.0
+MIN_INLIERS = 12
+
+
+def position_only(X, xn, R_nC, F, rng=np.random.default_rng(0), iters=200, tol_px=RANSAC_PX):
+    """Camera position with the attitude held at the INS's: each match says
+    the landmark lies along the ray R_nC.[x, y, 1] from the camera, which
+    is linear in the position. RANSAC on pairs, then least squares on the
+    inliers. Returns (p, inlier mask) or (None, None)."""
+    d = np.c_[xn, np.ones(len(xn))] @ R_nC.T
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    Pm = np.eye(3)[None] - d[:, :, None] * d[:, None, :]
+
+    def solve(sel):
+        A = Pm[sel].sum(axis=0)
+        b = np.einsum("nij,nj->i", Pm[sel], X[sel])
+        return np.linalg.lstsq(A, b, rcond=None)[0]
+
+    def errs(p):
+        v = X - p
+        along = np.sum(v * d, axis=1)
+        perp = np.linalg.norm(v - along[:, None] * d, axis=1)
+        return np.where(along > 0, perp / np.maximum(along, 1e-6) * F, 1e9)
+
+    best = None
+    for _ in range(iters):
+        sel = rng.choice(len(X), 2, replace=False)
+        ok = errs(solve(sel)) < tol_px
+        if best is None or ok.sum() > best.sum():
+            best = ok
+    if best is None or best.sum() < MIN_INLIERS:
+        return None, None
+    ok = errs(solve(best)) < tol_px
+    return (solve(ok), ok) if ok.sum() >= MIN_INLIERS else (None, None)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("map")
+    ap.add_argument("--data", choices=sorted(bench.DATASETS))
+    ap.add_argument("--after")
+    ap.add_argument("--before")
+    ap.add_argument("--job")
+    ap.add_argument("--rec", help="only this recording")
+    ap.add_argument("--max-sigma", type=float, help="use only landmarks with worst-axis sigma below this (m)")
+    a = ap.parse_args()
+    cv2.setNumThreads(1)
+
+    K, D = bench.load_cal(0.5)
+    F = K[0, 0]
+    W, H = 640, 480
+    d = bench.map_dir(a.map)
+    m = np.load(d / "map.npz")
+    P, Dm = m["points"], m["descriptors"]
+    if a.max_sigma:
+        keep = m["sigma_max"] < a.max_sigma
+        P, Dm = P[keep], Dm[keep]
+    print(f"{len(P)} landmarks in use")
+    names = {a.rec} if a.rec else (recordings_for_job(a.job) if a.job else None)
+    if a.data:
+        names = set(bench.DATASETS[a.data]["recordings"])
+    rows = bench.load_rows(names=names)
+    if a.after:
+        rows = [r for r in rows if r["rec"] >= a.after]
+    if a.before:
+        rows = [r for r in rows if r["rec"] < a.before]
+    orb = bench.orb_for(m)
+    scale = bench.orb_scale_of(m)
+    print(f"ORB input scale {scale}, FAST threshold {orb.getFastThreshold()}")
+    bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+    out, t_all = [], []
+    for r in rows:
+        t0 = time.perf_counter()
+        g = cv2.imread(str(r["path"]), cv2.IMREAD_GRAYSCALE)
+        if g is None:
+            continue              # frame listed but never written (recorder dropped it)
+        kp, _, des = bench.orb_features(orb, g, bench.horizon_mask(g.shape, r["R_nC"], K, D), scale)
+        rec = {"rec": r["rec"], "gps_s": r["gps_s"], "ins": r["p_cam"].tolist(), "ok": False}
+        if des is None or len(kp) < MIN_INLIERS:
+            out.append(rec); continue
+        R_Cn = r["R_nC"].T
+        Xc = (P - r["p_cam"]) @ R_Cn.T
+        front = (Xc[:, 2] > 0.5) & (np.linalg.norm(Xc, axis=1) < MAX_RANGE_M)
+        uv = np.full((len(P), 2), -1e9)
+        if front.any():
+            uv[front] = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
+        vis = front & (uv[:, 0] > -VIEW_MARGIN_PX) & (uv[:, 0] < W + VIEW_MARGIN_PX) & (uv[:, 1] > -VIEW_MARGIN_PX) & (uv[:, 1] < H + VIEW_MARGIN_PX)
+        idx = np.where(vis)[0]
+        rec["candidates"] = int(len(idx))
+        if len(idx) < MIN_INLIERS:
+            out.append(rec); continue
+        knn = bf.knnMatch(des, Dm[idx], k=2)
+        mm = [(x[0].queryIdx, idx[x[0].trainIdx]) for x in knn if len(x) == 2 and x[0].distance < RATIO * x[1].distance]
+        rec["matches"] = len(mm)
+        if len(mm) < MIN_INLIERS:
+            out.append(rec); continue
+        pts2 = kp[[q for q, _ in mm]].astype(np.float32)
+        xn = bench.normalised(pts2, K, D)
+        X = P[[p for _, p in mm]].astype(np.float64)
+        try:
+            ok, rvec, tvec, inl = cv2.solvePnPRansac(X, xn.astype(np.float64), np.eye(3), None,
+                                                     reprojectionError=RANSAC_PX / F, iterationsCount=500,
+                                                     confidence=0.999, flags=cv2.SOLVEPNP_AP3P)
+        except cv2.error:
+            ok, inl = False, None
+        t_all.append(time.perf_counter() - t0)
+        if not ok or inl is None or len(inl) < MIN_INLIERS:
+            rec["inliers"] = 0 if inl is None else int(len(inl))
+            out.append(rec); continue
+        inl = inl.ravel()
+        rvec, tvec = cv2.solvePnPRefineLM(X[inl], xn[inl].astype(np.float64), np.eye(3), None, rvec, tvec)
+        R_Cn_v = cv2.Rodrigues(rvec)[0]
+        p_v = -R_Cn_v.T @ tvec.ravel()
+        dR = R_Cn_v.T @ r["R_nC"].T
+        rv = np.degrees(cv2.Rodrigues(dR)[0].ravel())
+        err = p_v - r["p_cam"]
+        p_fix, ok_fix = position_only(X, xn.astype(np.float64), r["R_nC"], F)
+        if p_fix is not None:
+            rec.update(err_fixed=(p_fix - r["p_cam"]).tolist(), inliers_fixed=int(ok_fix.sum()))
+        rng = np.linalg.norm(X[inl] - p_v, axis=1)
+        rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
+                   median_range=float(np.median(rng)), landmarks=[int(mm[i][1]) for i in inl])
+        out.append(rec)
+
+    ok = [o for o in out if o["ok"]]
+    E = np.array([o["err_ned"] for o in ok])
+    A = np.array([o["dR_ned_deg"] for o in ok])
+    print(f"{len(out)} frames, solved {len(ok)} ({100 * len(ok) / len(out):.0f}%); time/frame median {1000 * np.median(t_all):.0f} ms")
+    if len(ok):
+        hz = np.hypot(E[:, 0], E[:, 1])
+        print(f"horizontal error: median {np.median(hz):.3f} m, p90 {np.percentile(hz, 90):.3f} m; "
+              f"N bias {np.median(E[:, 0]):+.3f}, E bias {np.median(E[:, 1]):+.3f}, D bias {np.median(E[:, 2]):+.3f} m")
+        print(f"heading diff median {np.median(A[:, 2]):+.2f} deg, IQR {np.subtract(*np.percentile(A[:, 2], [75, 25])):.2f}; "
+              f"inliers median {np.median([o['inliers'] for o in ok]):.0f}")
+        for lim in (0.05, 0.1, 0.25, 0.5):
+            print(f"  within {lim:.2f} m: {100 * (hz < lim).mean():.0f}%")
+        fx = [o for o in out if "err_fixed" in o]
+        if fx:
+            Ef = np.array([o["err_fixed"] for o in fx])
+            hf = np.hypot(Ef[:, 0], Ef[:, 1])
+            print(f"ATTITUDE FROM INS, position only: {len(fx)} frames; horizontal error median {np.median(hf):.3f} m, p90 {np.percentile(hf, 90):.3f} m")
+    label = a.data or a.rec or a.job or "all"
+    stem = d / f"replay_{label}"
+    with open(stem.with_suffix(".json"), "w") as f:
+        json.dump(out, f)
+    plot(out, stem.with_suffix(".png"))
+    summary = {"replay": label, "frames": len(out), "solved": len(ok), "landmarks_used": int(len(P)),
+               "ms_per_frame_median": round(1000 * float(np.median(t_all)))}
+    if len(ok):
+        summary.update(horizontal_err_m_median=float(np.median(hz)), horizontal_err_m_p90=float(np.percentile(hz, 90)),
+                       within_10cm_pct=round(100 * float((hz < 0.1).mean())), within_25cm_pct=round(100 * float((hz < 0.25).mean())),
+                       heading_diff_deg_iqr=float(np.subtract(*np.percentile(A[:, 2], [75, 25]))))
+    bench.record_step(d, "localise.py", a, summary)
+
+
+def plot(out, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    ok = [o for o in out if o["ok"]]
+    ins = np.array([o["ins"] for o in out])
+    fig, ax = plt.subplots(1, 2, figsize=(15, 7))
+    ax[0].plot(ins[:, 1], ins[:, 0], ".", ms=2, color="0.75", label="INS (all frames)")
+    if ok:
+        V = np.array([o["vision"] for o in ok])
+        I = np.array([o["ins"] for o in ok])
+        hz = np.hypot(*(V - I)[:, :2].T)
+        good = hz < 0.25
+        ax[0].plot(V[good, 1], V[good, 0], ".", ms=3, color="tab:blue", label="vision, < 0.25 m from INS")
+        ax[0].plot(V[~good, 1], V[~good, 0], "x", ms=4, color="tab:red", label="vision, >= 0.25 m")
+        t0 = out[0]["gps_s"]
+        t = np.array([o["gps_s"] - t0 for o in ok])
+        E = V - I
+        ax[1].plot(t, E[:, 0], ".", ms=3, label="north error")
+        ax[1].plot(t, E[:, 1], ".", ms=3, label="east error")
+        ax[1].set_ylim(-0.5, 0.5)
+        ax[1].set_xlabel("seconds from start")
+        ax[1].set_ylabel("vision - INS (m)")
+        ax[1].grid(True)
+        ax[1].legend()
+    pad = 2.0
+    ax[0].set_xlim(ins[:, 1].min() - pad, ins[:, 1].max() + pad)
+    ax[0].set_ylim(ins[:, 0].min() - pad, ins[:, 0].max() + pad)
+    ax[0].set_aspect("equal")
+    ax[0].set_xlabel("east (m)")
+    ax[0].set_ylabel("north (m)")
+    ax[0].legend(loc="best", fontsize=8)
+    ax[0].set_title("camera position")
+    ax[1].set_title("vision pose minus INS, solved frames (clipped at +/-0.5 m)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=80)
+
+
+if __name__ == "__main__":
+    main()

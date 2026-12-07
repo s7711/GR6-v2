@@ -1,0 +1,239 @@
+"""Shared helpers for vision map-making: camera calibration (scaled to
+the recorder's frame size), recorded frames with their INS camera poses,
+and the INS horizon mask. Used by every map-making method under vision/.
+See vision/vision-prd.md.
+"""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+REPO = Path(__file__).resolve().parent.parent
+DATA = REPO / "vision/data"          # git-ignored: maps hold real garden positions
+sys.path.append(str(REPO / "aruco"))
+import coords  # noqa: E402
+
+RECORDINGS = REPO / "recorder/data/recordings"
+MAPS = DATA / "maps"                 # one folder per map: map.npz, tracks.npz, info.json, caches
+
+# Named data sets: the recordings a map is built from, or frames are replayed from.
+DATASETS = {
+    "grid1": {"recordings": ["261206_101653"], "note": "Vision grid stables, 0.3 m/s, 2026-12-06 (gloomy)"},
+    "fig8": {"recordings": ["261206_100947"], "note": "figure-8s before grid1, 2026-12-06"},
+}
+MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears
+R_EARTH = 6378137.0
+
+cfg_hpr_cb = (1.12, 2.86, 0.04)
+cfg_d_xc_b = np.array([0.0775, 0.002, -0.07])
+
+
+def load_cal(scale):
+    fs = cv2.FileStorage(str(REPO / "shared/camera-cal.yaml"), cv2.FILE_STORAGE_READ)
+    K = fs.getNode("camera_matrix").mat().copy()
+    D = fs.getNode("distortion_coefficients").mat().copy()
+    K[0, 0] *= scale
+    K[1, 1] *= scale
+    K[0, 2] = (K[0, 2] + 0.5) * scale - 0.5
+    K[1, 2] = (K[1, 2] + 0.5) * scale - 0.5
+    return K, D
+
+
+def load_rows(rec_dir=RECORDINGS, names=None):
+    """Frames with nav and |Wz| <= MAX_WZ. NED origin = first frame of ALL
+    recordings, so maps and replays share it. `names`: optional set of
+    recording names to keep (origin still from all)."""
+    rows = []
+    for d in sorted(Path(rec_dir).iterdir()):
+        f = d / "frames.jsonl"
+        if not f.exists():
+            continue
+        for i, line in enumerate(f.read_text().splitlines()):
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue          # torn last line of a recording still being written
+            if r.get("nav") is None:
+                continue
+            r["rec"] = d.name
+            r["idx"] = i
+            r["path"] = d / r["file"]
+            rows.append(r)
+    lat0, lon0 = rows[0]["nav"]["Lat"], rows[0]["nav"]["Lon"]
+    rows = [r for r in rows if abs(r["nav"].get("Wz", 0.0)) <= MAX_WZ and (names is None or r["rec"] in names)]
+    for r in rows:
+        n = r["nav"]
+        C_nb = coords.hpr_to_dcm(n["Heading"], n["Pitch"], n["Roll"])
+        p_nav = np.array([(n["Lat"] - lat0) * R_EARTH, (n["Lon"] - lon0) * R_EARTH * math.cos(lat0), -n["Alt"]])
+        r["p_cam"] = p_nav + C_nb @ cfg_d_xc_b
+        r["R_nC"] = C_nb @ coords.hpr_to_dcm(*cfg_hpr_cb).T @ coords.C_Cc.T
+    return rows
+
+
+def normalised(pts, K, D):
+    return cv2.undistortPoints(np.asarray(pts, np.float32).reshape(-1, 1, 2), K, D).reshape(-1, 2)
+
+
+def elevation_deg(xn, R_nC):
+    rays = np.c_[xn, np.ones(len(xn))] @ R_nC.T
+    return np.degrees(np.arcsin(-rays[:, 2] / np.linalg.norm(rays, axis=1)))
+
+
+def epipolar_px(x1, x2, r1, r2, f):
+    R = r2["R_nC"].T @ r1["R_nC"]
+    t = r2["R_nC"].T @ (r1["p_cam"] - r2["p_cam"])
+    if np.linalg.norm(t) < 0.02:
+        return None
+    t = t / np.linalg.norm(t)
+    E = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]]) @ R
+    h1 = np.c_[x1, np.ones(len(x1))]
+    h2 = np.c_[x2, np.ones(len(x2))]
+    Ex1 = h1 @ E.T
+    Etx2 = h2 @ E
+    num = np.sum(h2 * Ex1, axis=1)
+    sampson = num ** 2 / (Ex1[:, 0] ** 2 + Ex1[:, 1] ** 2 + Etx2[:, 0] ** 2 + Etx2[:, 1] ** 2)
+    return np.sqrt(sampson) * f
+
+
+_grid_cache = {}
+
+
+def horizon_mask(shape, R_nC, K, D, min_elev_deg=0.0, step=8):
+    """255 where the pixel's ray points above min_elev_deg (from the INS
+    attitude), 0 below - computed on a coarse grid, then scaled up."""
+    h, w = shape
+    key = (h, w, step)
+    if key not in _grid_cache:
+        ys, xs = np.mgrid[step // 2:h:step, step // 2:w:step]
+        pts = np.c_[xs.ravel(), ys.ravel()].astype(np.float32)
+        _grid_cache[key] = (normalised(pts, K, D), ys.shape)
+    xn, gshape = _grid_cache[key]
+    small = (elevation_deg(xn, R_nC) > min_elev_deg).reshape(gshape).astype(np.uint8) * 255
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+
+
+ORB_FEATURES = 1500
+ORB_FAST = 20                # OpenCV's default FAST threshold
+
+
+def orb_scale_of(z):
+    """The ORB input scale a tracks or map file was made with (1.0 if unrecorded)."""
+    return float(z["kf_orb_scale"][0]) if "kf_orb_scale" in z.files else 1.0
+
+
+def orb_for(z=None, fast=None):
+    """The ORB detector a tracks or map file was made with (its FAST
+    threshold is stored as kf_orb_fast; older files used the default)."""
+    if fast is None:
+        fast = int(z["kf_orb_fast"][0]) if z is not None and "kf_orb_fast" in z.files else ORB_FAST
+    return cv2.ORB_create(nfeatures=ORB_FEATURES, fastThreshold=int(fast))
+
+
+def orb_features(orb, gray, mask, scale=1.0, compute=True):
+    """ORB on the frame shrunk by `scale` (0.5: 320x240), keypoints given in
+    full-frame pixels. Octaves are ORB's own, at the shrunk size; a full-frame
+    pixel sigma is then 1.2^octave / scale. Returns (px (N,2) float32, octave
+    (N,) int8, descriptors (N,32) uint8, or None if not computed)."""
+    if scale != 1.0:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        mask = cv2.resize(mask, (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST)
+    if compute:
+        kp, des = orb.detectAndCompute(gray, mask)
+        if des is None:
+            kp, des = [], np.zeros((0, 32), np.uint8)
+    else:
+        kp, des = orb.detect(gray, mask), None
+    px = np.array([k.pt for k in kp], np.float32).reshape(-1, 2)
+    if scale != 1.0:
+        px = (px + 0.5) / scale - 0.5                 # pixel-centre convention
+    return px, np.array([k.octave for k in kp], np.int8), des
+
+
+def frame_files(kf_rec, kf_gps_s):
+    """Frame file (relative to its recording) for each keyframe, looked up
+    by recording and GPS time - for maps made before tracks.py saved
+    kf_file. None where the frame can't be found."""
+    look = {}
+    for rec in sorted(set(map(str, kf_rec))):
+        for line in (RECORDINGS / rec / "frames.jsonl").read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            look[(rec, round(r["gps_s"], 3))] = r["file"]
+    return [look.get((str(r), round(float(t), 3))) for r, t in zip(kf_rec, kf_gps_s)]
+
+
+_swapped = {}
+
+
+def rb_swapped(rec) -> bool:
+    """True if a recording's frames have red and blue swapped: everything
+    recorded before the recorder fix of 2026-12-06 (see recorder/frames.py).
+    ORB works on greyscale, so maps are only slightly affected; this is
+    for showing true colours."""
+    rec = str(rec)
+    if rec not in _swapped:
+        try:
+            meta = json.loads((RECORDINGS / rec / "meta.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+        _swapped[rec] = meta.get("rb_swapped", True)
+    return _swapped[rec]
+
+
+# ---- map folders and their history (info.json) ----
+
+def map_dir(name):
+    """A map folder from a name (under MAPS) or a path."""
+    p = Path(name)
+    return p if p.is_absolute() or len(p.parts) > 1 else MAPS / p
+
+
+def read_info(d):
+    f = map_dir(d) / "info.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def write_info(d, info):
+    f = map_dir(d) / "info.json"
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(info, indent=1, default=_json_default))
+    tmp.replace(f)
+
+
+def _json_default(o):
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    return str(o)
+
+
+def record_step(d, script, args, summary, inputs=(), start=False, inherit=None):
+    """Add one processing step to a map folder's info.json.
+
+    start: this step makes the folder's tracks.npz, so it begins the
+      folder's history afresh (keeping any comment): the steps of `inherit`
+      (the map it was derived from), then this one.
+    Otherwise the step is appended (triangulate, replays)."""
+    import datetime
+    d = map_dir(d)
+    d.mkdir(parents=True, exist_ok=True)
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    info = read_info(d)
+    if start or not info:
+        steps = []
+        if inherit is not None:
+            parent = read_info(inherit)
+            steps = [dict(s, map=s.get("map", parent.get("name"))) for s in parent.get("steps", [])]
+        info = {"name": d.name, "created": now, "comment": info.get("comment", ""),
+                "derived_from": map_dir(inherit).name if inherit is not None else None, "steps": steps}
+    info["steps"].append({"map": d.name, "time": now, "script": script, "command": " ".join(sys.argv),
+                          "settings": {k: v for k, v in vars(args).items()}, "inputs": [str(i) for i in inputs],
+                          "summary": summary})
+    write_info(d, info)

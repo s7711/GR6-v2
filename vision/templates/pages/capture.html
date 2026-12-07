@@ -1,0 +1,185 @@
+{# title: Capture grid #}
+{% extends "base.html" %}
+{% block title %}Vision capture grid{% endblock %}
+
+{% block content %}
+<div class="card mb-3">
+  <div class="card-header">Plan a capture grid</div>
+  <div class="card-body">
+    <p class="small text-body-secondary mb-2">
+      Straight lines across a <strong>convex</strong> boundary, in several directions, for building a vision map.
+      Each line is its own leg; the robot turns on the spot between legs, alternately left and right.
+      Cover a bigger or concave area with several convex boundaries, one job each.
+    </p>
+    <div class="row g-2 align-items-end mb-3">
+      <div class="col-auto">
+        <label class="form-label small mb-0" for="boundary">Boundary path</label>
+        <select id="boundary" class="form-select form-select-sm">
+          {% for name in boundaries %}<option>{{ name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-auto">
+        <label class="form-label small mb-0" for="spacing">Line spacing (m)</label>
+        <input id="spacing" type="number" class="form-control form-control-sm" value="0.5" min="0.1" max="5" step="0.05" style="width:7rem">
+      </div>
+      <div class="col-auto">
+        <label class="form-label small mb-0" for="speed">Speed (m/s)</label>
+        <input id="speed" type="number" class="form-control form-control-sm" value="0.3" min="0.05" max="1" step="0.05" style="width:7rem">
+      </div>
+      <div class="col-auto">
+        <label class="form-label small mb-0" for="step">Angle step</label>
+        <select id="step" class="form-select form-select-sm">
+          {% for s in steps_deg %}<option value="{{ s }}" {% if s == 45 %}selected{% endif %}>{{ s }}° ({{ 180 // s }} directions)</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-auto">
+        <label class="form-label small mb-0" for="edge">First direction along</label>
+        <select id="edge" class="form-select form-select-sm"><option value="">longest edge</option></select>
+      </div>
+    </div>
+    <div id="result"></div>
+    <div id="plot" class="mb-3"></div>
+    <div class="d-flex gap-2">
+      <button id="save-btn" class="btn btn-sm btn-primary" disabled>Save job</button>
+      <button id="delete-btn" class="btn btn-sm btn-outline-danger">Delete this boundary's job and legs</button>
+    </div>
+    <div id="save-result" class="mt-2"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const $ = (id) => document.getElementById(id);
+const COLOURS = ["#2a7de1", "#2ca02c", "#9467bd", "#d62728", "#8c564b", "#17becf"];
+let lastPlan = null, planSeq = 0;
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function alertBox(kind, html) { return `<div class="alert alert-${kind} py-2 mb-2">${html}</div>`; }
+
+function body() {
+  return { boundary: $("boundary").value, spacing: +$("spacing").value, speed: +$("speed").value,
+           step_deg: +$("step").value, first_edge: $("edge").value };
+}
+
+async function post(url, data) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+  let j = null;
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok && !(j && j.error)) throw new Error(`${r.status} ${r.statusText} from ${url}`);
+  return j;
+}
+
+// Boundary choice remembered; otherwise the newest with "boundary" or "limits" in its name.
+try {
+  const saved = localStorage.getItem("visionGridBoundary");
+  const opts = [...$("boundary").options].map((o) => o.value);
+  $("boundary").value = opts.includes(saved) ? saved : (opts.find((n) => /boundary|limits/i.test(n)) || opts[0] || "");
+} catch (e) {}
+
+async function replan() {
+  const seq = ++planSeq;
+  $("save-btn").disabled = true;
+  $("save-result").innerHTML = "";
+  if (!$("boundary").value) { $("result").innerHTML = alertBox("warning", "No navigate paths to use as a boundary."); return; }
+  let r;
+  try { r = await post("/api/grid/plan", body()); }
+  catch (e) { if (seq === planSeq) { $("result").innerHTML = alertBox("danger", esc(e.message)); $("plot").innerHTML = ""; } return; }
+  if (seq !== planSeq) return;              // a newer request is on its way
+  lastPlan = r;
+  fillEdges(r);
+  if (!r.ok) {
+    $("result").innerHTML = alertBox("danger", (r.problems || []).map(esc).join("<br>"));
+  } else {
+    $("result").innerHTML = `<div class="small mb-2">
+      Job <strong>${esc(r.job)}</strong>: ${r.legs} legs, ${r.length_m} m,
+      ${r.turns} turns (${r.turns_left} left, ${r.turns_right} right),
+      about <strong>${r.minutes} min</strong> (${r.drive_min} driving at the commanded speed + ${r.turn_min} turning;
+      grid1's 87 legs took 31 min at 0.3 m/s). Directions ${r.directions.map((d) => d + "°").join(", ")}.</div>`;
+    $("save-btn").disabled = false;
+  }
+  $("plot").innerHTML = r.polygon ? planSvg(r) : "";
+}
+
+function fillEdges(r) {
+  const sel = $("edge"), keep = sel.value;
+  if (!r.edges) return;
+  sel.innerHTML = `<option value="">longest edge</option>` + r.edges.map((e, i) =>
+    `<option value="${i}">edge ${i}→${(i + 1) % r.edges.length}: ${e.length_m} m, ${e.bearing_deg}°</option>`).join("");
+  sel.value = (keep !== "" && +keep < r.edges.length) ? keep : "";
+}
+
+/* North-up, east-right plan view in local metres. */
+function planSvg(r) {
+  const P = r.polygon, xy = (p) => [p[1], -p[0]];
+  const all = [...P, ...(r.sets || []).flat()].map(xy);
+  const pad = 1.0;
+  const x0 = Math.min(...all.map((q) => q[0])) - pad, x1 = Math.max(...all.map((q) => q[0])) + pad;
+  const y0 = Math.min(...all.map((q) => q[1])) - pad, y1 = Math.max(...all.map((q) => q[1])) + pad;
+  const pts = (list) => list.map(xy).map((q) => q.map((v) => v.toFixed(2)).join(",")).join(" ");
+  const n = P.length, fe = r.first_edge;
+  let s = `<polygon points="${pts(P)}" fill="none" stroke="#888" stroke-width="0.08"/>`;
+  if (fe !== undefined) {
+    const a = xy(P[fe]), b = xy(P[(fe + 1) % n]);
+    s += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#e8890c" stroke-width="0.18" stroke-opacity="0.7"/>`;
+  }
+  const c = P.reduce((acc, p) => [acc[0] + p[0] / n, acc[1] + p[1] / n], [0, 0]);
+  P.forEach((p, i) => {   // corner numbers, pushed outwards
+    const d = [p[0] - c[0], p[1] - c[1]], l = Math.hypot(...d) || 1;
+    const q = xy([p[0] + 0.45 * d[0] / l, p[1] + 0.45 * d[1] / l]);
+    s += `<text x="${q[0]}" y="${q[1]}" font-size="0.45" fill="#aaa" text-anchor="middle" dominant-baseline="middle">${i}</text>`;
+  });
+  let prev = null;
+  (r.sets || []).forEach((seq, k) => {
+    if (prev) { const a = xy(prev), b = xy(seq[0]);
+      s += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#e8890c" stroke-width="0.05" stroke-dasharray="0.2 0.15"/>`; }
+    s += `<polyline points="${pts(seq)}" fill="none" stroke="${COLOURS[k % COLOURS.length]}" stroke-width="0.04" stroke-opacity="0.85"/>`;
+    prev = seq[seq.length - 1];
+  });
+  if (r.sets && r.sets.length) {
+    const a = xy(r.sets[0][0]), z = xy(prev);
+    s += `<circle cx="${a[0]}" cy="${a[1]}" r="0.15" fill="#2ca02c"/>`;
+    s += `<rect x="${z[0] - 0.13}" y="${z[1] - 0.13}" width="0.26" height="0.26" fill="#d62728"/>`;
+  }
+  const key = (r.sets || []).map((seq, k) => `<span style="color:${COLOURS[k % COLOURS.length]}">■</span> ${r.directions[k]}°`).join(" &nbsp;");
+  return `<svg viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" style="width:100%;max-width:720px;max-height:70vh;background:var(--bs-tertiary-bg)">
+    ${s}<text x="${x0 + 0.3}" y="${y0 + 0.7}" font-size="0.5" fill="#888">N ↑</text></svg>
+    <div class="small text-body-secondary">${key} &nbsp;·&nbsp; green = start, red = end, orange dashed = move to the next direction,
+      thick orange = first-direction edge, grey numbers = corners</div>`;
+}
+
+["boundary", "step", "edge"].forEach((id) => $(id).addEventListener("change", () => {
+  if (id === "boundary") { $("edge").value = ""; try { localStorage.setItem("visionGridBoundary", $("boundary").value); } catch (e) {} }
+  replan();
+}));
+["spacing", "speed"].forEach((id) => $(id).addEventListener("change", replan));
+
+$("save-btn").addEventListener("click", async () => {
+  if (!lastPlan || !lastPlan.ok) return;
+  if (!confirm(`Save job "${lastPlan.job}" with ${lastPlan.legs} legs? An existing job of that name is overwritten.`)) return;
+  $("save-btn").disabled = true;
+  try {
+    const r = await post("/api/grid/save", body());
+    $("save-result").innerHTML = r.ok
+      ? alertBox("success", `Saved <strong>${esc(r.job)}</strong>: ${r.legs} legs` +
+          (r.removed_old_legs ? `, removed ${r.removed_old_legs} leftover legs from an earlier plan` : "") +
+          `. Run it from the Jobs page.`)
+      : alertBox("danger", esc(r.error));
+  } catch (e) { $("save-result").innerHTML = alertBox("danger", esc(e.message)); }
+  $("save-btn").disabled = false;
+});
+
+$("delete-btn").addEventListener("click", async () => {
+  const name = $("boundary").value;
+  if (!name || !confirm(`Delete the job "Vision grid ${name}" and all its legs?`)) return;
+  try {
+    const r = await post("/api/grid/delete", { boundary: name });
+    $("save-result").innerHTML = r.ok
+      ? alertBox("secondary", `${r.job_removed ? "Job deleted" : "No job to delete"}; ${r.legs_removed} legs deleted.`)
+      : alertBox("danger", esc(r.error));
+  } catch (e) { $("save-result").innerHTML = alertBox("danger", esc(e.message)); }
+});
+
+replan();
+</script>
+{% endblock %}

@@ -14,6 +14,14 @@
   served at `/static/vendor/...` on every service — no internet needed at
   runtime; see ui-style.md)
 
+## three.js
+- Version: 0.187.0 (npm package `three`; `build/three.module.js`,
+  `build/three.core.js`, `examples/jsm/controls/OrbitControls.js`, LICENSE)
+- Source: https://github.com/mrdoob/three.js
+- License: MIT (vendored locally at `shared/web/static/vendor/three-0.187.0/`,
+  served at `/static/vendor/...` - no internet needed at runtime; used by
+  the vision map viewer, see vision/vision-prd.md)
+
 ## oxts-nav icon
 - Source: https://www.svgrepo.com/svg/42367/navigation
 - License: CC0

@@ -273,3 +273,11 @@ services:
     ncom_copy_delay_s: 30        # copy the raw NCOM this long after a recording ends, so oxts-nav has flushed it
     ncom_margin_s: 5             # extra NCOM kept either side of the recording
     status_hz: 2
+
+  vision:
+    unit: robot-vision.service
+    host: 0.0.0.0
+    port: 8015
+    web_ui: true
+    # Map viewer and (later) vision map tools - maps in vision/data/maps,
+    # git-ignored. Not the live pose: that stays in aruco. See vision-prd.md.

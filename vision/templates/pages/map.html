@@ -1,0 +1,455 @@
+{# title: Map #}
+{% extends "base.html" %}
+{% block title %}Vision map{% endblock %}
+{% block content %}
+<style>
+  #wrap { display: flex; gap: .75rem; height: calc(100vh - 90px); }
+  #left { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  #left .tab-content { flex: 1 1 auto; min-height: 0; }
+  #left .tab-pane { height: 100%; }
+  #view { height: 100%; position: relative; border-radius: 0 0 .375rem .375rem; overflow: hidden; }
+  #view canvas { display: block; }
+  #imgPane { height: 100%; display: flex; align-items: center; justify-content: center; background: #15181c;
+             border-radius: 0 0 .375rem .375rem; overflow: hidden; }
+  #big { width: 100%; height: 100%; object-fit: contain; }   /* scales up to the tab, keeping its shape */
+  #hint { position: absolute; left: .5rem; bottom: .4rem; font-size: .8rem; color: #ccc;
+          background: rgba(0,0,0,.45); padding: .15rem .45rem; border-radius: .25rem; pointer-events: none; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: .6rem;
+             color: #ddd; background: rgba(21,24,28,.85); font-size: .95rem; }
+  #side { flex: 0 0 430px; overflow-y: auto; }
+  .thumb { position: relative; display: inline-block; margin: 2px; cursor: pointer; }
+  .thumb canvas { display: block; border: 2px solid transparent; border-radius: 3px; }
+  .thumb.sel canvas { border-color: var(--bs-primary); }
+  .thumb small { position: absolute; left: 2px; bottom: 1px; font-size: .65rem; color: #fff;
+                 background: rgba(0,0,0,.55); padding: 0 3px; }
+  .legend span { display: inline-block; margin-right: .6rem; font-size: .8rem; }
+  .sw { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; margin-right: .2rem; vertical-align: -1px; }
+</style>
+<div id="wrap">
+  <div id="left">
+    <ul class="nav nav-tabs">
+      <li class="nav-item"><button class="nav-link active" id="tabCloud" data-bs-toggle="tab" data-bs-target="#paneCloud" type="button">Point cloud</button></li>
+      <li class="nav-item"><button class="nav-link" id="tabImage" data-bs-toggle="tab" data-bs-target="#paneImage" type="button">Image</button></li>
+    </ul>
+    <div class="tab-content">
+      <div class="tab-pane show active" id="paneCloud">
+        <div id="view"><div id="hint">drag: orbit &middot; right-drag: pan &middot; wheel: zoom to cursor &middot; click: select &middot; double-click: centre on point</div>
+          <div id="loading" class="d-none"><div class="spinner-border spinner-border-sm"></div><span id="loadingText"></span></div></div>
+      </div>
+      <div class="tab-pane" id="paneImage">
+        <div id="imgPane"><span id="imgEmpty" class="text-body-secondary small">No image selected - click a thumbnail or a camera.</span>
+          <canvas id="big" width="640" height="480" class="d-none"></canvas></div>
+      </div>
+    </div>
+  </div>
+  <div id="side">
+    <div class="card mb-2"><div class="card-body p-2">
+      <div class="row g-2 align-items-center">
+        <div class="col-12"><div class="input-group input-group-sm">
+          <select id="mapSel" class="form-select form-select-sm" title="newest first">
+            {% for m in maps %}<option {{ 'selected' if loop.first else '' }}>{{ m }}</option>{% endfor %}
+          </select>
+          <button id="infoBtn" class="btn btn-outline-secondary" type="button" title="How this map was made">&hellip;</button>
+        </div></div>
+        <div class="col-6"><select id="colourSel" class="form-select form-select-sm">
+          <option value="rgb">Colour: image</option>
+          <option value="sigma">Colour: uncertainty</option>
+          <option value="nobs">Colour: observations</option>
+          <option value="height">Colour: height</option>
+        </select></div>
+        <div class="col-12">
+          <label class="form-label small mb-0">Show landmarks with uncertainty below <b id="sigVal"></b></label>
+          <input id="sigMax" type="range" class="form-range" min="0" max="100" value="100">
+        </div>
+        <div class="col-6">
+          <label class="form-label small mb-0">Point size</label>
+          <input id="ptSize" type="range" class="form-range" min="1" max="40" value="6">
+        </div>
+        <div class="col-6 small pt-3">
+          <div class="form-check"><input class="form-check-input" type="checkbox" id="showCams" checked>
+            <label class="form-check-label" for="showCams">Cameras</label></div>
+          <div class="form-check d-none" id="insWrap" title="This map solved its own camera poses: orange = where the INS put each camera, joined to the map's camera">
+            <input class="form-check-input" type="checkbox" id="showIns" checked>
+            <label class="form-check-label" for="showIns">INS cameras</label></div>
+        </div>
+      </div>
+      <div id="stats" class="small text-body-secondary mt-1"></div>
+    </div></div>
+
+    <div class="card mb-2"><div class="card-body p-2">
+      <div class="input-group input-group-sm mb-2" style="max-width: 16rem">
+        <span class="input-group-text">Landmark</span>
+        <input id="lmBox" type="number" min="0" class="form-control" placeholder="number">
+        <button id="lmGo" class="btn btn-outline-primary" type="button">Show</button>
+      </div>
+      <div id="lmInfo" class="small text-body-secondary">Click a landmark (or a camera) in the view, or type its number above.</div>
+      <div id="thumbs" class="mt-1"></div>
+    </div></div>
+
+    <div class="card"><div class="card-body p-2">
+      <div id="imgInfo" class="small text-body-secondary mb-1">Click a thumbnail to see that image's features (it opens in the Image tab).</div>
+      <div class="small text-body-secondary mb-1">Click a green circle in the image to select that landmark instead.</div>
+      <div class="legend mt-1 d-none" id="legend">
+        <span><i class="sw" style="background:#ffd23f"></i>ORB feature found</span>
+        <span><i class="sw" style="background:#2ecc71"></i>map observation</span>
+        <span><i class="sw" style="background:#e74c3c"></i>landmark projected by INS</span>
+        <span><i class="sw" style="background:#5dade2"></i>projected, not observed</span>
+        <span><i class="sw" style="background:#ff4dff"></i>selected landmark</span>
+      </div>
+      <div class="form-check form-check-inline small mt-1">
+        <input class="form-check-input" type="checkbox" id="ovFeat" checked><label class="form-check-label" for="ovFeat">features</label></div>
+      <div class="form-check form-check-inline small">
+        <input class="form-check-input" type="checkbox" id="ovObs" checked><label class="form-check-label" for="ovObs">observations</label></div>
+      <div class="form-check form-check-inline small">
+        <input class="form-check-input" type="checkbox" id="ovProj"><label class="form-check-label" for="ovProj">all projected</label></div>
+    </div></div>
+  </div>
+</div>
+
+<div class="modal fade" id="infoModal" tabindex="-1"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+  <div class="modal-header py-2"><h6 class="modal-title" id="infoTitle"></h6>
+    <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body small">
+    <div id="infoHead" class="mb-2"></div>
+    <label class="form-label mb-1" for="infoComment"><b>Comment</b></label>
+    <textarea id="infoComment" class="form-control form-control-sm mb-1" rows="3"></textarea>
+    <div class="mb-3"><button id="infoSave" class="btn btn-sm btn-primary" type="button">Save comment</button>
+      <span id="infoSaved" class="ms-2 text-body-secondary"></span></div>
+    <b>How it was made</b> <span class="text-body-secondary">(oldest step first; steps from the maps it was derived from are shaded)</span>
+    <table class="table table-sm align-top mt-1"><thead><tr><th>Time</th><th>Map</th><th>Step</th><th>Settings</th><th>Results</th></tr></thead>
+      <tbody id="infoSteps"></tbody></table>
+    <div id="infoFiles" class="text-body-secondary"></div>
+  </div>
+</div></div></div>
+{% endblock %}
+
+{% block scripts %}
+<script type="importmap">{ "imports": { "three": "/static/vendor/three-0.187.0/three.module.js" } }</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "/static/vendor/three-0.187.0/OrbitControls.js";
+
+// NED (north, east, down) -> three.js (x right = east, y up, z = south)
+const toV = (n, e, d) => new THREE.Vector3(e, -d, -n);
+
+const view = document.getElementById("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x15181c);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.05, 500);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.zoomToCursor = true;
+controls.enableDamping = true;
+const grid = new THREE.GridHelper(40, 40, 0x444444, 0x2a2a2a);
+scene.add(grid);
+
+let M = null, pts = null, P = null, C = null, A = null, shownIdx = null;
+let insPts = null, insLines = null;
+let camPts = null, camLines = null, selMarker = null, selRays = null, selected = null, lastOverlay = null;
+const sigSlider = document.getElementById("sigMax");
+const sigFromSlider = () => { const v = +sigSlider.value; return v >= 100 ? Infinity : 0.01 * Math.pow(100, v / 100); };
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+
+async function bin(url, Type) { return new Type(await (await fetch(url)).arrayBuffer()); }
+
+function heat(t) {          // 0 green -> 0.5 yellow -> 1 red
+  t = Math.min(1, Math.max(0, t));
+  return t < 0.5 ? [2 * t, 0.8, 0.2] : [1, 0.8 * (2 - 2 * t), 0.2];
+}
+
+function pointColour(i, mode) {
+  if (mode === "rgb") return [C[3 * i] / 255, C[3 * i + 1] / 255, C[3 * i + 2] / 255];
+  if (mode === "sigma") return heat(Math.log10(Math.max(A[3 * i], 0.01) / 0.01) / 2);   // 1 cm green .. 1 m red
+  if (mode === "nobs") return heat(1 - Math.min(1, (A[3 * i + 1] - 3) / 20));            // 3 obs red .. 23+ green
+  const up = -P[3 * i + 2];                                                                 // height: blue low .. white high
+  const t = Math.min(1, Math.max(0, (up + 0.5) / 4));
+  return [0.3 + 0.7 * t, 0.4 + 0.6 * t, 1];
+}
+
+function rebuildPoints() {
+  if (!M) return;
+  if (pts) { scene.remove(pts); pts.geometry.dispose(); }
+  const mode = document.getElementById("colourSel").value, sMax = sigFromSlider();
+  document.getElementById("sigVal").textContent = isFinite(sMax) ? (sMax < 1 ? (100 * sMax).toFixed(0) + " cm" : sMax.toFixed(1) + " m") : "any";
+  const n = M.n, keep = [];
+  for (let i = 0; i < n; i++) if (A[3 * i] < sMax) keep.push(i);
+  shownIdx = keep;
+  const pos = new Float32Array(3 * keep.length), col = new Float32Array(3 * keep.length);
+  keep.forEach((i, k) => {
+    const v = toV(P[3 * i], P[3 * i + 1], P[3 * i + 2]);
+    pos.set([v.x, v.y, v.z], 3 * k);
+    col.set(pointColour(i, mode), 3 * k);
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  pts = new THREE.Points(g, new THREE.PointsMaterial({ size: +document.getElementById("ptSize").value / 200, vertexColors: true }));
+  scene.add(pts);
+  document.getElementById("stats").textContent = `${M.name}: showing ${keep.length.toLocaleString()} of ${n.toLocaleString()} landmarks, ${M.n_kf} keyframe cameras`;
+}
+
+function buildCameras() {
+  [camPts, camLines].forEach(o => o && scene.remove(o));
+  const n = M.cams.length, pos = new Float32Array(3 * n), col = new Float32Array(3 * n), seg = new Float32Array(6 * n);
+  M.cams.forEach((c, k) => {
+    const v = toV(...c), f = M.fwd[k], tip = v.clone().add(toV(...f).multiplyScalar(0.25));
+    pos.set([v.x, v.y, v.z], 3 * k);
+    const t = k / Math.max(1, n - 1);                                   // time order: cyan -> magenta
+    col.set([t, 1 - 0.6 * t, 1], 3 * k);
+    seg.set([v.x, v.y, v.z, tip.x, tip.y, tip.z], 6 * k);
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  camPts = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.06, vertexColors: true }));
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute("position", new THREE.BufferAttribute(seg, 3));
+  camLines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x888888 }));
+  scene.add(camPts, camLines);
+  [insPts, insLines].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
+  insPts = insLines = null;
+  document.getElementById("insWrap").classList.toggle("d-none", !M.cams_ins);
+  if (M.cams_ins) {
+    const ip = new Float32Array(3 * n), il = new Float32Array(6 * n);
+    M.cams_ins.forEach((c, k) => {
+      const v = toV(...c), w = toV(...M.cams[k]);
+      ip.set([v.x, v.y, v.z], 3 * k); il.set([v.x, v.y, v.z, w.x, w.y, w.z], 6 * k);
+    });
+    const g1 = new THREE.BufferGeometry(); g1.setAttribute("position", new THREE.BufferAttribute(ip, 3));
+    insPts = new THREE.Points(g1, new THREE.PointsMaterial({ size: 0.05, color: 0xff9f1c }));
+    const g2 = new THREE.BufferGeometry(); g2.setAttribute("position", new THREE.BufferAttribute(il, 3));
+    insLines = new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xff9f1c }));
+    scene.add(insPts, insLines);
+  }
+  setCamsVisible();
+}
+function setCamsVisible() {
+  if (!camPts) return;
+  const on = document.getElementById("showCams").checked; camPts.visible = camLines.visible = on;
+  if (insPts) insPts.visible = insLines.visible = document.getElementById("showIns").checked;
+}
+
+let loadSeq = 0;
+function setLoading(text) {
+  document.getElementById("loading").classList.toggle("d-none", !text);
+  document.getElementById("loadingText").textContent = text || "";
+}
+async function loadMap(name) {
+  const q = "?map=" + encodeURIComponent(name), seq = ++loadSeq;
+  // blank the old map at once, so it's never mistaken for the new one
+  clearSelection();
+  [pts, camPts, camLines, insPts, insLines].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
+  pts = camPts = camLines = insPts = insLines = null; M = P = C = A = null;
+  document.getElementById("stats").textContent = "";
+  setLoading(`Loading ${name}... (the first load of a map works out colours and can take a minute)`);
+  let m, arrays;
+  try {
+    m = await (await fetch("/api/map" + q)).json();
+    arrays = await Promise.all([bin("/api/points.bin" + q, Float32Array), bin("/api/colours.bin" + q, Uint8Array),
+                                bin("/api/attrs.bin" + q, Float32Array)]);
+  } catch (err) {
+    if (seq === loadSeq) setLoading(`Couldn't load ${name}: ${err}`);
+    return;
+  }
+  if (seq !== loadSeq) return;                 // another map was picked meanwhile
+  M = m; [P, C, A] = arrays; M.q = q;
+  setLoading(null);
+  rebuildPoints(); buildCameras();
+  // start looking at the camera track from above and to the south
+  const box = new THREE.Box3().setFromBufferAttribute(camPts.geometry.attributes.position);
+  const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3()).length();
+  controls.target.copy(c); camera.position.set(c.x, c.y + 0.9 * s + 3, c.z + 0.9 * s + 3); controls.update();
+  grid.position.y = c.y - 0.3;
+}
+
+function clearSelection() {
+  [selMarker, selRays].forEach(o => o && scene.remove(o));
+  selMarker = selRays = selected = null;
+  document.getElementById("thumbs").innerHTML = "";
+}
+
+// ---- picking ----
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+let downAt = null;
+function pick(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const dist = camera.position.distanceTo(controls.target);
+  ray.params.Points.threshold = Math.max(0.02, dist * 0.008);
+  if (!M) return null;
+  if (camPts.visible) {
+    const hc = ray.intersectObject(camPts);
+    if (hc.length) return { kind: "cam", i: hc[0].index, p: hc[0].point };
+  }
+  const h = ray.intersectObject(pts);
+  return h.length ? { kind: "lm", i: shownIdx[h[0].index], p: h[0].point } : null;
+}
+renderer.domElement.addEventListener("pointerdown", e => downAt = [e.clientX, e.clientY]);
+renderer.domElement.addEventListener("pointerup", e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4 || e.button !== 0) return;
+  const hit = pick(e);
+  if (!hit) return;
+  if (hit.kind === "cam") showImage(hit.i, null); else selectLandmark(hit.i);
+});
+renderer.domElement.addEventListener("dblclick", e => {
+  const hit = pick(e);
+  if (hit) { controls.target.copy(hit.p); controls.update(); }
+});
+
+async function selectLandmark(i) {
+  clearSelection();
+  const L = await (await fetch(`/api/landmark/${i}${M.q}`)).json();
+  selected = L;
+  document.getElementById("lmBox").value = i;
+  const v = toV(...L.point);
+  selMarker = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff4dff }));
+  selMarker.position.copy(v);
+  const seg = [];
+  L.obs.forEach(o => { const c = toV(...M.cams[o.kf]); seg.push(v.x, v.y, v.z, c.x, c.y, c.z); });
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(seg, 3));
+  selRays = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xff4dff, transparent: true, opacity: 0.5 }));
+  scene.add(selMarker, selRays);
+  const recs = new Set(L.obs.map(o => o.rec)).size;
+  document.getElementById("lmInfo").innerHTML =
+    `<b>Landmark ${L.i}</b>: ${L.n_obs} observations from ${recs} recording(s); ` +
+    `uncertainty (worst axis) <b>${(100 * L.sigma_max).toFixed(1)} cm</b>; triangulation angle ${L.tri_angle}&deg;; ` +
+    `range ${Math.min(...L.obs.map(o => o.range_m)).toFixed(1)}-${Math.max(...L.obs.map(o => o.range_m)).toFixed(1)} m. ` +
+    `Thumbnails below in time order (octave, residual px).`;
+  const box = document.getElementById("thumbs");
+  L.obs.forEach(o => {
+    const d = document.createElement("div"); d.className = "thumb"; d.dataset.kf = o.kf;
+    const cv = document.createElement("canvas"); cv.width = 128; cv.height = 96;
+    const img = new Image(); img.src = `/api/frame/${o.kf}.jpg${M.q}&w=128`;
+    img.onload = () => {
+      const x = cv.getContext("2d"); x.drawImage(img, 0, 0);
+      x.strokeStyle = "#ff4dff"; x.lineWidth = 2; x.beginPath(); x.arc(o.px[0] / 5, o.px[1] / 5, 5, 0, 7); x.stroke();
+    };
+    const lab = document.createElement("small"); lab.textContent = `o${o.octave} ${o.err_px}px`;
+    d.append(cv, lab); d.onclick = () => { box.querySelectorAll(".thumb").forEach(t => t.classList.remove("sel")); d.classList.add("sel"); showImage(o.kf, L.i); };
+    box.appendChild(d);
+  });
+}
+
+async function showImage(kf, lm) {
+  const big = document.getElementById("big"); big.classList.remove("d-none");
+  document.getElementById("imgEmpty").classList.add("d-none");
+  bootstrap.Tab.getOrCreateInstance(document.getElementById("tabImage")).show();
+  document.getElementById("legend").classList.remove("d-none");
+  document.getElementById("imgInfo").textContent = "loading keyframe " + kf + "...";
+  const [ov, img] = await Promise.all([
+    (await fetch(`/api/frame/${kf}/overlay${M.q}`)).json(),
+    new Promise(res => { const im = new Image(); im.onload = () => res(im); im.src = `/api/frame/${kf}.jpg${M.q}`; })]);
+  lastOverlay = { ov, img, lm };
+  drawOverlay();
+  const errs = ov.observed.filter(o => o.proj).map(o => Math.hypot(o.px[0] - o.proj[0], o.px[1] - o.proj[1])).sort((a, b) => a - b);
+  const med = errs.length ? errs[Math.floor(errs.length / 2)].toFixed(1) : "-";
+  document.getElementById("imgInfo").innerHTML =
+    `Keyframe ${kf} (${ov.rec} / ${ov.file}): ${ov.features.length} ORB features, ` +
+    `${ov.observed.length} used in the map; observation vs INS projection median <b>${med} px</b>.`;
+}
+
+function drawOverlay() {
+  if (!lastOverlay) return;
+  const { ov, img, lm } = lastOverlay, x = document.getElementById("big").getContext("2d");
+  x.drawImage(img, 0, 0); x.lineWidth = 1.2;
+  const circle = (p, r, c) => { x.strokeStyle = c; x.beginPath(); x.arc(p[0], p[1], r, 0, 7); x.stroke(); };
+  const cross = (p, r, c) => { x.strokeStyle = c; x.beginPath(); x.moveTo(p[0] - r, p[1]); x.lineTo(p[0] + r, p[1]); x.moveTo(p[0], p[1] - r); x.lineTo(p[0], p[1] + r); x.stroke(); };
+  if (document.getElementById("ovProj").checked) ov.projected_only.forEach(([i, u, v]) => cross([u, v], 2, "#5dade2"));
+  if (document.getElementById("ovFeat").checked) ov.features.forEach(([u, v, o]) => circle([u, v], 2 * Math.pow(1.2, o), "rgba(255,210,63,.6)"));
+  if (document.getElementById("ovObs").checked) ov.observed.forEach(o => {
+    circle(o.px, 3, "#2ecc71");
+    if (o.proj) { cross(o.proj, 3, "#e74c3c"); x.strokeStyle = "#e74c3c"; x.beginPath(); x.moveTo(...o.px); x.lineTo(...o.proj); x.stroke(); }
+  });
+  const s = lm != null && ov.observed.find(o => o.lm === lm);
+  if (s) { x.lineWidth = 2.5; circle(s.px, 9, "#ff4dff"); }
+}
+["ovFeat", "ovObs", "ovProj"].forEach(id => document.getElementById(id).onchange = drawOverlay);
+
+// click a map observation (green) in the image to make its landmark the selection
+const bigCanvas = document.getElementById("big");
+bigCanvas.style.cursor = "crosshair";
+bigCanvas.addEventListener("click", e => {
+  if (!lastOverlay) return;
+  // object-fit: contain letterboxes the image inside the element - map the click into image pixels
+  const r = bigCanvas.getBoundingClientRect();
+  const k = Math.min(r.width / bigCanvas.width, r.height / bigCanvas.height);
+  const ox = (r.width - k * bigCanvas.width) / 2, oy = (r.height - k * bigCanvas.height) / 2;
+  const u = (e.clientX - r.left - ox) / k, v = (e.clientY - r.top - oy) / k;
+  let best = null, bd = 12 / Math.min(1, k);     // ~12 screen pixels, in image coordinates
+  lastOverlay.ov.observed.forEach(o => { const d = Math.hypot(o.px[0] - u, o.px[1] - v); if (d < bd) { bd = d; best = o; } });
+  if (!best) return;
+  const kf = lastOverlay.ov.kf;
+  selectLandmark(best.lm).then(() => {
+    lastOverlay.lm = best.lm; drawOverlay();      // keep this image, ring the newly selected landmark
+    document.querySelectorAll("#thumbs .thumb").forEach(t => t.classList.toggle("sel", t.dataset.kf == kf));
+  });
+});
+
+// type a landmark number: select it and centre the 3-D view on it
+async function goToLandmark() {
+  const i = parseInt(document.getElementById("lmBox").value, 10);
+  if (!M || isNaN(i)) return;
+  if (i < 0 || i >= M.n) { document.getElementById("lmInfo").textContent = `No landmark ${i} - this map has 0-${M.n - 1}.`; return; }
+  await selectLandmark(i);
+  controls.target.copy(selMarker.position); controls.update();
+  bootstrap.Tab.getOrCreateInstance(document.getElementById("tabCloud")).show();
+}
+document.getElementById("lmGo").onclick = goToLandmark;
+document.getElementById("lmBox").addEventListener("keydown", e => { if (e.key === "Enter") goToLandmark(); });
+document.getElementById("mapSel").onchange = e => loadMap(e.target.value);
+
+// ---- map info dialog ----
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function fmtVal(v) {
+  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : (Math.abs(v) < 10 ? v.toPrecision(3) : v.toFixed(1));
+  if (Array.isArray(v)) return v.map(fmtVal).join(", ");
+  if (v && typeof v === "object") return Object.entries(v).map(([k, x]) => `${k} ${fmtVal(x)}`).join(", ");
+  return String(v);
+}
+function fmtDict(d) {
+  return Object.entries(d || {}).filter(([k, v]) => v !== null && v !== false && v !== "" && !["map", "base", "out", "trace"].includes(k))
+    .map(([k, v]) => `<div><span class="text-body-secondary">${esc(k.replace(/_/g, " "))}:</span> ${esc(fmtVal(v))}</div>`).join("");
+}
+async function showInfo() {
+  const name = document.getElementById("mapSel").value;
+  if (!name) return;
+  const info = await (await fetch("/api/info?map=" + encodeURIComponent(name))).json();
+  document.getElementById("infoTitle").textContent = name;
+  document.getElementById("infoHead").innerHTML =
+    `Created <b>${esc(info.created || "?")}</b>` + (info.derived_from ? ` &middot; derived from <b>${esc(info.derived_from)}</b>` : "");
+  document.getElementById("infoComment").value = info.comment || "";
+  document.getElementById("infoSaved").textContent = "";
+  document.getElementById("infoSteps").innerHTML = (info.steps || []).map(s =>
+    `<tr class="${s.map === name ? "" : "table-secondary"}"><td class="text-nowrap">${esc((s.time || "").replace("T", " "))}</td>` +
+    `<td>${esc(s.map || "")}</td><td>${esc(s.script || "")}${s.note ? `<div class="text-body-secondary">${esc(s.note)}</div>` : ""}</td>` +
+    `<td>${fmtDict(s.settings)}</td><td>${fmtDict(s.summary)}</td></tr>`).join("");
+  document.getElementById("infoFiles").textContent = "Files: " + (info.files || []).join(", ");
+  bootstrap.Modal.getOrCreateInstance(document.getElementById("infoModal")).show();
+}
+document.getElementById("infoBtn").onclick = showInfo;
+document.getElementById("infoSave").onclick = async () => {
+  const r = await fetch("/api/info/comment", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ map: document.getElementById("mapSel").value, comment: document.getElementById("infoComment").value }) });
+  document.getElementById("infoSaved").textContent = r.ok ? "saved" : "couldn't save";
+};
+document.getElementById("colourSel").onchange = rebuildPoints;
+sigSlider.oninput = () => rebuildPoints();
+document.getElementById("ptSize").oninput = e => { if (pts) pts.material.size = +e.target.value / 200; };
+document.getElementById("showCams").onchange = setCamsVisible;
+document.getElementById("showIns").onchange = setCamsVisible;
+
+document.getElementById("tabCloud").addEventListener("shown.bs.tab", resize);
+resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+const first = document.getElementById("mapSel").value;
+if (first) loadMap(first); else document.getElementById("stats").textContent = "No maps in vision/data/maps yet.";
+</script>
+{% endblock %}
