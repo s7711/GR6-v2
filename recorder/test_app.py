@@ -207,5 +207,24 @@ class TestPages(unittest.TestCase):
         self.assertIn("/ws/recorder", html)
 
 
+
+class TestFrameColour(unittest.TestCase):
+    """The camera's frames are BGR (picamera2's "RGB888" is BGR in memory).
+    A red scene must come out red - before 2026-12-06 it came out blue."""
+
+    def test_red_stays_red(self):
+        import cv2
+        bgr = np.zeros((960, 1280, 3), np.uint8)
+        bgr[:, :, 2] = 220                        # red, in BGR order
+        out = cv2.imdecode(np.frombuffer(frames.encode_jpeg(bgr, 640, 480, 85), np.uint8), cv2.IMREAD_COLOR)
+        b, g, r = out.reshape(-1, 3).mean(axis=0)
+        self.assertGreater(r, 200)
+        self.assertLess(b, 20)
+
+    def test_new_recordings_say_not_swapped(self):
+        self.assertFalse(frames.rb_swapped({"rb_swapped": False}))
+        self.assertTrue(frames.rb_swapped({}))     # older recordings have no key
+
+
 if __name__ == "__main__":
     unittest.main()

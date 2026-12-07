@@ -2,18 +2,26 @@
 recorder-prd.md's "What a recording holds".
 
 Frames come from the camera service's shared memory (shared/frame_ipc.py,
-the way aruco reads them) at the camera's full resolution, RGB. They're
+the way aruco reads them) at the camera's full resolution. They're
 scaled down and JPEG-encoded straight away, so a frame waiting for its
 nav holds ~50 KB, not 3.7 MB.
+
+The pixels are in BGR order, which is what cv2.imencode wants, despite
+picamera2 calling the format "RGB888" (camera/app.py and aruco treat them
+as BGR too). Until 2026-12-06 this converted "RGB" to BGR, swapping red
+and blue in every saved frame (Ben noticed his red Mini come out blue).
+Recordings made since the fix say "rb_swapped": false in meta.json; older
+ones have no such key, and their frames ARE swapped - see
+rb_swapped(meta).
 """
 
 import cv2
 
 
-def encode_jpeg(rgb, width: int, height: int, quality: int) -> bytes:
-    if rgb.shape[1] != width or rgb.shape[0] != height:
-        rgb = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
+def encode_jpeg(bgr, width: int, height: int, quality: int) -> bytes:
+    if bgr.shape[1] != width or bgr.shape[0] != height:
+        bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise ValueError("JPEG encode failed")
     return buf.tobytes()
@@ -43,3 +51,9 @@ def frame_record(read: dict, stamp: dict, filename: str, nav, camera: dict) -> d
         "nav": nav,
         **camera,
     }
+
+
+def rb_swapped(meta: dict) -> bool:
+    """True if this recording's frames have red and blue swapped (made
+    before the 2026-12-06 fix, which added the key)."""
+    return meta.get("rb_swapped", True)

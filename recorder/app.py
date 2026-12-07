@@ -139,6 +139,7 @@ def _start_recording(reason):
         "frame_hz": service_cfg["frame_hz"],
         "frame_size": [service_cfg["frame_width"], service_cfg["frame_height"]],
         "jpeg_quality": service_cfg["jpeg_quality"],
+        "rb_swapped": False,      # frames before 2026-12-06 had red and blue swapped - see frames.py
         "camera": camera,
         "pinned": False, "curated": False, "backed_up": False,
     }
