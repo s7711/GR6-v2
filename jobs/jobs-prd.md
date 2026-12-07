@@ -479,3 +479,28 @@ refuses if the saved job no longer has that same step there (edited
 since), and says to pick a start step instead. Starting any job clears
 the resume point, and a job that finishes leaves none. The "Start from
 step" dropdown still works as before for anything else.
+
+## Go to start (2026-12-07)
+
+Ben: lining the robot up by hand at the start of a path, job or mission
+was a fiddle, and he wants to watch the route for anything in the way.
+A "Go to start" button on the navigate, jobs and missions Run pages
+(shared script shared/web/static/go_to_start.js) calls
+`POST /control/go-to-start` here - navigate and missions proxy to it.
+jobs runs it because jobs is what runs step sequences; it's the same
+lead-in boresight builds (turn, straight run_path, turn).
+
+- Body `{"path": name}` or `{"job": name, "start_index": n}` (the first
+  run_path from that step on); missions resolve their first (or chosen)
+  job first. `"confirmed": true` once the operator has agreed.
+- go_to_start.py plans from the xNAV position (the oxts-nav feed, as
+  navigate reads it): turn to face the start (short way), drive the
+  two-point path "Go to start" at 0.2 m/s, turn onto the path's first
+  heading (towards its first point 0.3 m along). Under 0.2 m it only
+  turns.
+- Up to 1 m (navigate's own entry limit) it just goes; 1-3 m the page
+  asks first; over 3 m it's refused, so it can't be sent off from
+  indoors by mistake. Also asks first if it would discard a job's
+  resume point. Refused while a job or a navigate path is running.
+- Saved and run as the job "Go to start" (it shows in the jobs list,
+  overwritten each time). Any page's Stop stops it.

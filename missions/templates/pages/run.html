@@ -23,6 +23,7 @@
         <button id="start-btn" class="btn btn-success me-2">Start</button>
         <button id="resume-btn" class="btn btn-primary me-2 d-none">Resume</button>
         <button id="stop-btn" class="btn btn-danger">Stop</button>
+        <button id="go-start-btn" class="btn btn-outline-secondary ms-2" title="Turn, drive straight to the start of the chosen job and line up on it (run by the jobs service)">Go to start</button>
         <div id="resume-desc" class="small mt-2 d-none"></div>
         <div id="start-message" class="text-body-secondary small mt-2"></div>
       </div>
@@ -68,6 +69,7 @@
 {% block scripts %}
 <script src="/static/geomap.js"></script>
 <script src="/static/jog.js"></script>
+<script src="/static/go_to_start.js"></script>
 <script>
 createJogPad(document.getElementById("jog-pad"), { moveUrl: "/jog/move", releaseUrl: "/jog/release" });
 </script>
@@ -208,6 +210,13 @@ document.getElementById("start-btn").addEventListener("click", () => {
   }).then((r) => r.json()).then((result) => {
     document.getElementById("start-message").textContent = result.ok === false ? (result.reason || "Couldn't start.") : "";
   });
+});
+
+document.getElementById("go-start-btn").addEventListener("click", () => {
+  const name = missionSelect.value;
+  if (!name) { alert("Choose a mission first."); return; }
+  goToStart("/go-to-start", { name, start_index: parseInt(startStepSelect.value || "0", 10) },
+            document.getElementById("start-message"));
 });
 
 // Resume: carries on from where the last run ended partway (aborted or

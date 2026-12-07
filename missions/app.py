@@ -319,6 +319,31 @@ def control_start():
     return jsonify(runner.status())
 
 
+@app.route("/go-to-start", methods=["POST"])
+def go_to_start():
+    """The Run page's "Go to start": the start of the mission's first job
+    (or the chosen start job), handed to jobs' /control/go-to-start,
+    which drives it (jobs/go_to_start.py). Body: {name, start_index,
+    confirmed}."""
+    payload = request.get_json(force=True)
+    if runner.status()["state"] == "running":
+        return jsonify({"ok": False, "reason": "a mission is already running"})
+    try:
+        mission = missions_module.load_mission(MISSIONS_DIR, payload.get("name", ""))
+    except (FileNotFoundError, missions_module.InvalidMissionName):
+        return jsonify({"ok": False, "reason": "no such mission"})
+    start_index = int(payload.get("start_index") or 0)
+    job = next((s.get("job") for s in mission["steps"][start_index:] if s.get("job")), None)
+    if job is None:
+        return jsonify({"ok": False, "reason": "the mission has no job to go to"})
+    try:
+        resp = requests.post(f"{JOBS_BASE_URL}/control/go-to-start",
+                             json={"job": job, "confirmed": bool(payload.get("confirmed"))}, timeout=10)
+    except requests.exceptions.RequestException:
+        return jsonify({"ok": False, "reason": "couldn't reach the jobs service"})
+    return resp.content, resp.status_code, {"Content-Type": "application/json"}
+
+
 @app.route("/control/resume", methods=["POST"])
 def control_resume():
     """Carries on a mission that ended partway (aborted, or stopped)

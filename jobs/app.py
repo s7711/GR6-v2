@@ -9,6 +9,7 @@ requirements this implements.
 import datetime
 import json
 import logging
+import math
 import sys
 import threading
 import time
@@ -28,6 +29,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / "navigate"))  # app
 import paths as navigate_paths  # noqa: E402
 
 import continuity  # noqa: E402
+import go_to_start  # noqa: E402
 import jobs as jobs_module  # noqa: E402
 from control import JobRunner  # noqa: E402
 
@@ -74,6 +76,8 @@ use_shared_static(app)
 sock = Sock(app)
 
 navigate_feed = FeedClient(navigate_cfg["navigate_feed_socket"], default={"state": "idle", "abort_reason": None})
+# Only for "Go to start" (where the robot is now) - same feed navigate reads.
+nav_feed = FeedClient(oxtsnav_cfg["nav_feed_socket"], default={"nav": {}})
 
 
 def load_path(name):
@@ -467,6 +471,67 @@ def control_resume():
     return jsonify(runner.status())
 
 
+@app.route("/control/go-to-start", methods=["POST"])
+def control_go_to_start():
+    """Drive to the start of a path, or of a job's first path, and line
+    up on it - see go_to_start.py. Body: {"path": name} or {"job": name}
+    (+ optional "start_index": the first run_path from that step on),
+    and "confirmed": true once the operator has agreed to a start more
+    than go_to_start.CONFIRM_M away (the reply says needs_confirm)."""
+    payload = request.get_json(force=True)
+    status = runner.status()
+    if status["state"] == "running":
+        return jsonify({"ok": False, "reason": "a job is already running"})
+    if navigate_status().get("state") == "running":
+        return jsonify({"ok": False, "reason": "navigate is already running a path"})
+    path_name = payload.get("path")
+    if payload.get("job"):
+        try:
+            job = jobs_module.load_job(JOBS_DIR, payload["job"])
+        except (FileNotFoundError, jobs_module.InvalidJobName):
+            return jsonify({"ok": False, "reason": f"no job {payload['job']!r}"})
+        start_index = int(payload.get("start_index") or 0)     # the step a run will start from
+        path_name = go_to_start.first_path_of_job(job["steps"][start_index:])
+        if path_name is None:
+            return jsonify({"ok": False, "reason": "the job has no run_path step to go to"
+                            + (f" from step {start_index}" if start_index else "")})
+    if not path_name:
+        return jsonify({"ok": False, "reason": "no path or job given"})
+    try:
+        points = navigate_paths.load_path(NAVIGATE_PATHS_DIR, path_name)
+    except (FileNotFoundError, navigate_paths.InvalidPathName):
+        return jsonify({"ok": False, "reason": f"no path {path_name!r}"})
+    nav = nav_feed.latest().get("nav", {})
+    if not all(k in nav for k in ("Lat", "Lon", "Heading")):
+        return jsonify({"ok": False, "reason": "no position from the xNAV yet"})
+    robot = {"lat": math.degrees(nav["Lat"]), "lon": math.degrees(nav["Lon"]), "heading_deg": nav["Heading"]}
+    confirmed = bool(payload.get("confirmed"))
+    plan = go_to_start.plan(robot, points, confirmed=confirmed)
+    plan["target_path"] = path_name
+    if status.get("resume_point") and not confirmed and (plan["ok"] or plan.get("needs_confirm")):
+        # running Go to start replaces the job a stopped run would resume
+        why = f"'{status['job_name']}' is waiting to resume - going to the start discards that"
+        plan = {**plan, "ok": False, "needs_confirm": True,
+                "reason": why if plan["ok"] else plan["reason"] + "; and " + why}
+    if not plan["ok"]:
+        return jsonify(plan)
+    if not plan["steps"]:
+        return jsonify({**plan, "ran": False, "reason": "already at the start, facing the right way"})
+    if plan["path_points"]:
+        try:
+            resp = requests.post(f"{NAVIGATE_BASE_URL}/api/paths/{go_to_start.PATH_NAME}",
+                                 json={"points": plan["path_points"]}, timeout=NAVIGATE_TIMEOUT_S)
+            resp.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            logging.warning("[jobs] Couldn't save the go-to-start path: %s", e)
+            return jsonify({"ok": False, "reason": "couldn't reach navigate to save the path"})
+    jobs_module.save_job(JOBS_DIR, go_to_start.JOB_NAME, plan["steps"])
+    _start_new_log(go_to_start.JOB_NAME)
+    _append_log({"event": "go_to_start", "target_path": path_name, "distance_m": plan["distance_m"]})
+    runner.go(go_to_start.JOB_NAME, plan["steps"], 0)
+    return jsonify({**plan, "ran": True, "status": runner.status()})
+
+
 @app.route("/control/stop", methods=["POST"])
 def control_stop():
     _append_log({"event": "operator_stop"})
@@ -518,6 +583,7 @@ if __name__ == "__main__":
     _sweep_old_logs()
     log_writer.start()
     navigate_feed.start()
+    nav_feed.start()
     threading.Thread(target=_tick_loop, daemon=True).start()
 
     app.run(host=service_cfg["host"], port=service_cfg["port"], threaded=True)

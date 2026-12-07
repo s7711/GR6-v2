@@ -236,6 +236,13 @@ synchronous failure, e.g. the job's own first step couldn't even load)
 is unchanged - still surfaced as a real failure, since that carries its
 own `abort_reason`.
 
+## Go to start (2026-12-07)
+
+The Run page's "Go to start" button: lines the robot up at the start of
+the mission's first job (or the chosen start job). `/go-to-start` picks
+the job and hands it to jobs' `/control/go-to-start`; see jobs-prd.md's
+"Go to start" for the limits (asks over 1 m, refuses over 3 m).
+
 ## Deferred
 
 - **Cross-job continuity checking.** `jobs`' own save-time continuity

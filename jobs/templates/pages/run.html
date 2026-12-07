@@ -23,6 +23,7 @@
         <button id="start-btn" class="btn btn-success me-2">Start</button>
         <button id="stop-btn" class="btn btn-danger">Stop</button>
         <button id="resume-btn" class="btn btn-primary ms-2 d-none">Resume</button>
+        <button id="go-start-btn" class="btn btn-outline-secondary ms-2" title="Turn, drive straight to this job's start (or the chosen start step's path) and line up on it">Go to start</button>
         <div id="resume-desc" class="small mt-2 d-none"></div>
         <div id="start-message" class="text-body-secondary small mt-2"></div>
       </div>
@@ -68,6 +69,7 @@
 {% block scripts %}
 <script src="/static/geomap.js"></script>
 <script src="/static/jog.js"></script>
+<script src="/static/go_to_start.js"></script>
 <script>
 createJogPad(document.getElementById("jog-pad"), { moveUrl: "/jog/move", releaseUrl: "/jog/release" });
 </script>
@@ -174,6 +176,13 @@ document.getElementById("start-btn").addEventListener("click", () => {
 
 document.getElementById("stop-btn").addEventListener("click", () => {
   fetch("/control/stop", { method: "POST" });
+});
+
+document.getElementById("go-start-btn").addEventListener("click", () => {
+  const name = jobSelect.value;
+  if (!name) { alert("Choose a job first."); return; }
+  goToStart("/control/go-to-start", { job: name, start_index: parseInt(startStepSelect.value || "0", 10) },
+            document.getElementById("start-message"));
 });
 
 // Resume: carries on a job that ended partway (aborted, or stopped) from

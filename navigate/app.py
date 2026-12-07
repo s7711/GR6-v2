@@ -55,6 +55,7 @@ oxtsnav_cfg = cfg["services"]["oxts-nav"]
 
 PATHS_DIR = Path(__file__).resolve().parent.parent / service_cfg["paths_dir"]
 DRIVE_BASE_URL = f"http://localhost:{drive_cfg['port']}"  # server-to-server, same machine — not a browser-facing URL, see shared/web.py's service_url for that case
+JOBS_BASE_URL = f"http://localhost:{cfg['services']['jobs']['port']}"  # only for the page's "Go to start" (proxied, no CORS)
 OXTSNAV_BASE_URL = f"http://localhost:{oxtsnav_cfg['port']}"  # same — see "Aruco priority" in navigate-prd.md
 LOGS_DIR = PATHS_DIR / "logs"  # one retained file per run — see jobs'/missions' identical convention; viewed via the "viewer" service now, see viewer-prd.md
 
@@ -855,6 +856,19 @@ def pump_manual():
     payload = request.get_json(force=True)
     send_pump(bool(payload["on"]))
     return jsonify({"ok": True})
+
+
+@app.route("/go-to-start", methods=["POST"])
+def go_to_start_proxy():
+    """The Run page's "Go to start": the jobs service drives it (a turn,
+    a straight run_path, a turn - jobs/go_to_start.py), since jobs is
+    what runs step sequences. Proxied rather than fetched cross-origin,
+    as jobs proxies navigate's /jog."""
+    try:
+        resp = requests.post(f"{JOBS_BASE_URL}/control/go-to-start", json=request.get_json(force=True), timeout=10)
+    except requests.exceptions.RequestException:
+        return jsonify({"ok": False, "reason": "couldn't reach the jobs service"})
+    return resp.content, resp.status_code, {"Content-Type": "application/json"}
 
 
 @app.route("/control/entry-check")

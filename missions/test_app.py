@@ -9,7 +9,7 @@ saved missions.
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -224,6 +224,34 @@ class StartJobTestCase(unittest.TestCase):
         with patch.object(app.requests, "post", return_value=FakeJobsResponse({"state": "running"})) as post:
             app.start_job("Water kitchen bed", 7)
         self.assertEqual(post.call_args.kwargs["json"], {"name": "Water kitchen bed", "start_index": 7})
+
+
+class GoToStartTestCase(unittest.TestCase):
+    """The Run page's Go to start: picks the job, hands it to jobs."""
+
+    def setUp(self):
+        MissionsAppTestCase.setUp(self)
+        self.client.post("/api/missions/flowerbeds", json={"steps": SAMPLE_STEPS})
+
+    def _go(self, **body):
+        reply = MagicMock(content=b'{"ok": true, "ran": true}', status_code=200)
+        with patch.object(app.requests, "post", return_value=reply) as post:
+            r = self.client.post("/go-to-start", json={"name": "flowerbeds", **body})
+        return r, post
+
+    def test_first_job(self):
+        r, post = self._go()
+        self.assertTrue(r.get_json()["ran"])
+        self.assertTrue(post.call_args[0][0].endswith("/control/go-to-start"))
+        self.assertEqual(post.call_args[1]["json"], {"job": SAMPLE_STEPS[0]["job"], "confirmed": False})
+
+    def test_chosen_start_job_and_confirm_passed_on(self):
+        r, post = self._go(start_index=1, confirmed=True)
+        self.assertEqual(post.call_args[1]["json"], {"job": SAMPLE_STEPS[1]["job"], "confirmed": True})
+
+    def test_unknown_mission(self):
+        r = self.client.post("/go-to-start", json={"name": "nope"})
+        self.assertFalse(r.get_json()["ok"])
 
 
 if __name__ == "__main__":

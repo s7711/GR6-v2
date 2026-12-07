@@ -1146,3 +1146,11 @@ on the stall guard's "moved only 0.01m ... - stuck?" - seen several
 times in long grass on 2026-11-29. The abort's zero command clears the
 Pico's latch. A first step towards the recovery module (what to do
 after a jam), which isn't built yet.
+
+## Go to start (2026-12-07)
+
+The Run page's "Go to start" button: turn, drive straight to the chosen
+path's start, line up on it. Run by the jobs service (`/go-to-start`
+proxies to its `/control/go-to-start`); see jobs-prd.md's "Go to start"
+for the limits (asks over 1 m, refuses over 3 m). Creates the path
+"Go to start", overwritten each time.
