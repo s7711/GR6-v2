@@ -61,12 +61,21 @@ Recovery (getting unstuck) and wheel slip are separate work.
   (kf_orb_scale) and used by every later step and the viewer.
 - `orb_map/build.sh <data> <detector> [tracks.py options]`: the standard
   sequence of maps (below), logged to `data/logs/<data>_<detector>.log`.
-- `colmap/`: COLMAP as a benchmark. `build.sh <tracks_map> <data>`:
-  `prepare.py` (keyframe images, calibration, INS-chosen pairs), COLMAP's
-  SIFT, matching and mapper, then `to_map.py` (align to the INS, compare,
-  write `<data>_colmap-sift_sfm` with COLMAP's poses, INS poses beside
-  them; triangulate.py makes the map). Workspace in `data/colmap/<data>/`.
-  The viewer shows the INS cameras in orange, joined to COLMAP's.
+- `colmap/`: COLMAP maps. `build.sh <tracks_map> <data> [sift|xfeat|xfeatN]`:
+  `prepare.py` (keyframe images, calibration, INS-chosen pairs) and
+  COLMAP's SIFT, or `xfeat_import.py` (XFeat features and mutual-nearest
+  matches, top_k N); verification and mapper (the `colmap` command, or
+  COLMAP 4 via `c4_build.py` with `MAPPER=colmap4`, optionally with the
+  INS positions as priors, `PRIOR_SIGMA`); then `to_map.py` (align to the
+  INS, compare, write `<data>_<mapper>-<det>_sfm` with COLMAP's poses,
+  INS poses beside them), triangulate.py, and for XFeat
+  `xfeat_landmarks.py` (landmark descriptors for localise.py).
+  Workspaces in `data/colmap/`. The viewer shows the INS cameras in
+  orange, joined to COLMAP's. Maps made before 2026-12-08 on the build
+  machine are named `grid1_nilsen-*` (3.10) and `grid1_c4*-*` (4.2).
+- `SETUP.md`: setting up the robot and a build machine (`setup.sh`) and
+  the pipeline step by step. `remote/`: run builds on the build machine
+  from the robot (`push.sh`, `run.sh`, `wait.sh`, `pull.sh`).
 - `data/`: git-ignored. Maps hold real garden positions, and the
   viewer caches colours from the pictures.
   - `data/maps/<name>/`: one folder per map: `tracks.npz`, `map.npz`,
@@ -196,6 +205,19 @@ is still to do (see the queue).
 | 11 | Localise grid2 (other drive, same afternoon) against grid1_nilsen-xfeat1024_sfm: XFeat 1024 per frame, mutual-nearest match to landmark descriptors (colmap/xfeat_landmarks.py: mean of the observations' cached XFeat descriptors), PnP RANSAC with no pose prior; all landmarks / sigma < 10 cm / < 5 cm | Ben: does the map position a different drive, and does keeping only well-placed landmarks help? | grid1_nilsen-xfeat1024_sfm | 3,610 frames (turns over 5 deg/s skipped), **all solved**. All 38,696 landmarks: horizontal median 3.9, mean 4.4, rms 5.2, p95 9.1, max 37 cm; 96% within 10 cm; bias N +0.3, E +0.1 cm. Sigma < 10 cm (23,305): 4.0/4.6/5.6/9.9/40 cm. Sigma < 5 cm (14,538): 4.1/4.7/5.8/9.9/69 cm. So dropping uncertain landmarks costs a little accuracy and saves matching time (51 -> 30 -> 20 ms on nilsen). Time per frame on amundsen (61-frame sample, 4 torch threads, nice 19): 1.1 s = XFeat 839 + matching 244 + pose 7 ms; on nilsen 175 ms. Vision heading minus INS: median +0.7 deg, IQR 3.0 deg; holding the attitude at the INS's and solving position only gives 27 cm median - the INS attitude and the map disagree by around a degree or more |
 
 Side findings:
+- **No dual-antenna heading on 2026-12-06** (found 2026-12-08). Every
+  recording that day - fig8, grid1, grid2 - has GnssAttMode 0 and the
+  xNAV's own heading accuracy at 0.7-1.5 deg; every recording on 12-05
+  has modes 23/24 and about 0.2 deg. The xNAV config is unchanged since
+  the 12-04 snapshot, so it wasn't a setting. Position was RTK fixed
+  (mode 6) throughout. Consequences: grid2's vision-minus-INS heading
+  (IQR 3 deg) is a slow wander that follows the robot's facing (medians
+  from -2.6 to +2.8 deg by 45-deg sector), while vision's own heading
+  changes only 0.2 deg frame to frame - the INS heading, not vision, is
+  the noisy one. grid1 against its own map shows the same kind of
+  pattern, smaller (-0.7 to +1.7 deg). The INS-prior builds use
+  positions only, so they aren't affected; heading-based comparisons
+  from 12-06 are. Cause to be checked on the robot (Ben).
 - **Covariance is optimistic about 3x.** Duplicates of one corner sit
   11-14 cm apart while each claims 1-4 cm, because INS poses are taken
   as exact.

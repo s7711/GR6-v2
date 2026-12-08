@@ -97,6 +97,7 @@ def main():
     ap.add_argument("workspace")
     ap.add_argument("map")
     ap.add_argument("--detector", default="sift")
+    ap.add_argument("--colmap", default="3.8", help="COLMAP version that built the model (for the map's comment)")
     a = ap.parse_args()
     ws = Path(a.workspace)
     z = np.load(common.map_dir(a.tracks_map) / "tracks.npz")
@@ -171,7 +172,7 @@ def main():
     if not info.get("comment"):
         feat = ("SIFT" if a.detector == "sift" else
                 "XFeat features, mutual-nearest matches (cos >= 0.82) verified by COLMAP")
-        info["comment"] = (f"COLMAP 3.8 pipeline ({feat}, matching of INS-chosen pairs, incremental mapper + bundle "
+        info["comment"] = (f"COLMAP {a.colmap} pipeline ({feat}, matching of INS-chosen pairs, incremental mapper + bundle "
                            "adjustment), our calibration held fixed. Poses from the images alone, then aligned to the INS "
                            "by a best-fit similarity: the yardstick for the INS. Cameras shown are COLMAP's.")
         common.write_info(out, info)
