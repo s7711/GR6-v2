@@ -142,6 +142,12 @@ doesn't compound into permanent drift over a long session.
 
 ### Calibration file location (decided now; calibration itself still built later)
 
+> **Changing the active calibration means redoing the boresight**
+> (Ben, 2026-12-07): `hpr_cb` was solved with the current lens
+> calibration. Re-solve it from the saved boresight sessions (raw marker
+> corners + INS pose in aruco/data/boresight/) or drive the radial fan
+> again. See vision/vision-prd.md queue item 5a.
+
 Worth deciding now even though the calibration procedure is out of scope
 for v1 (see Out of Scope), because where the file lives shapes the IPC/
 folder layout other services will assume.

@@ -1,8 +1,14 @@
-"""Replay recorded frames against a landmark map: masked ORB, match to
+"""Replay recorded frames against a landmark map: features, match to
 the landmarks the INS pose says should be in view, PnP RANSAC with NO
 initial guess (the pose is from vision alone), compare with the INS.
 
+Features: masked ORB for ORB maps; XFeat for maps with XFeat landmark
+descriptors (colmap/xfeat_landmarks.py), matched by mutual nearest
+neighbour on cosine, as the map was built. Times each stage per frame
+(features, matching, pose) - run it on the robot's Pi for real figures.
+
 Usage: localise.py <map> [--data NAME | --rec NAME | --after/--before NAME | --job JOB] [--max-sigma M]
+                   [--every N] [--top-k K] [--threads T]
   <map>: map folder; writes replay_<label>.json/.png there and adds the
     result to its info.json.
 """
@@ -24,6 +30,36 @@ MAX_RANGE_M = 60.0
 RATIO = 0.8
 RANSAC_PX = 3.0
 MIN_INLIERS = 12
+XFEAT_MIN_COS = 0.82          # as xfeat_import.py's matching
+XFEAT = Path.home() / "xfeat"
+
+
+class XFeatFrames:
+    """XFeat on a frame and mutual-nearest matching to landmark descriptors."""
+    def __init__(self, top_k, threads):
+        import torch
+        torch.set_num_threads(threads)
+        sys.path.insert(0, str(XFEAT))
+        from modules.xfeat import XFeat
+        self.torch, self.xf, self.top_k = torch, XFeat(top_k=top_k), top_k
+
+    def features(self, path):
+        img = cv2.imread(str(path))
+        if img is None:
+            return None, None
+        with self.torch.inference_mode():
+            out = self.xf.detectAndCompute(img, top_k=self.top_k)[0]
+        return out["keypoints"].numpy().astype(np.float32), out["descriptors"].numpy().astype(np.float32)
+
+    @staticmethod
+    def match(des, Dm):
+        """(query index, landmark row) pairs: mutual nearest, cosine >= XFEAT_MIN_COS."""
+        S = des @ Dm.T
+        j = S.argmax(1)
+        i = S.argmax(0)
+        q = np.arange(len(des))
+        ok = (i[j] == q) & (S[q, j] >= XFEAT_MIN_COS)
+        return list(zip(q[ok].tolist(), j[ok].tolist()))
 
 
 def position_only(X, xn, R_nC, F, rng=np.random.default_rng(0), iters=200, tol_px=RANSAC_PX):
@@ -67,6 +103,10 @@ def main():
     ap.add_argument("--job")
     ap.add_argument("--rec", help="only this recording")
     ap.add_argument("--max-sigma", type=float, help="use only landmarks with worst-axis sigma below this (m)")
+    ap.add_argument("--every", type=int, default=1, help="replay every Nth frame")
+    ap.add_argument("--limit", type=int, help="stop after this many frames (timing runs)")
+    ap.add_argument("--top-k", type=int, help="XFeat features per frame (default: the map's)")
+    ap.add_argument("--threads", type=int, default=4, help="torch threads for XFeat")
     a = ap.parse_args()
     cv2.setNumThreads(1)
 
@@ -75,7 +115,8 @@ def main():
     W, H = 640, 480
     d = bench.map_dir(a.map)
     m = np.load(d / "map.npz")
-    P, Dm = m["points"], m["descriptors"]
+    use_xfeat = "xfeat_des" in m.files
+    P, Dm = m["points"], (m["xfeat_des"].astype(np.float32) if use_xfeat else m["descriptors"])
     if a.max_sigma:
         keep = m["sigma_max"] < a.max_sigma
         P, Dm = P[keep], Dm[keep]
@@ -88,17 +129,30 @@ def main():
         rows = [r for r in rows if r["rec"] >= a.after]
     if a.before:
         rows = [r for r in rows if r["rec"] < a.before]
-    orb = bench.orb_for(m)
-    scale = bench.orb_scale_of(m)
-    print(f"ORB input scale {scale}, FAST threshold {orb.getFastThreshold()}")
-    bf = cv2.BFMatcher(cv2.NORM_HAMMING)
-    out, t_all = [], []
+    rows = rows[::a.every][:a.limit]
+    if use_xfeat:
+        a.top_k = a.top_k or int(m["xfeat_top_k"])
+        xfeat = XFeatFrames(a.top_k, a.threads)
+        print(f"XFeat top_k {a.top_k}, {a.threads} threads")
+    else:
+        orb = bench.orb_for(m)
+        scale = bench.orb_scale_of(m)
+        print(f"ORB input scale {scale}, FAST threshold {orb.getFastThreshold()}")
+        bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+    out, t_all, t_stage = [], [], {"features": [], "matching": [], "pose": []}
     for r in rows:
         t0 = time.perf_counter()
-        g = cv2.imread(str(r["path"]), cv2.IMREAD_GRAYSCALE)
-        if g is None:
-            continue              # frame listed but never written (recorder dropped it)
-        kp, _, des = bench.orb_features(orb, g, bench.horizon_mask(g.shape, r["R_nC"], K, D), scale)
+        if use_xfeat:
+            kp, des = xfeat.features(r["path"])
+            if kp is None:
+                continue
+        else:
+            g = cv2.imread(str(r["path"]), cv2.IMREAD_GRAYSCALE)
+            if g is None:
+                continue              # frame listed but never written (recorder dropped it)
+            kp, _, des = bench.orb_features(orb, g, bench.horizon_mask(g.shape, r["R_nC"], K, D), scale)
+        t1 = time.perf_counter()
+        t_stage["features"].append(t1 - t0)
         rec = {"rec": r["rec"], "gps_s": r["gps_s"], "ins": r["p_cam"].tolist(), "ok": False}
         if des is None or len(kp) < MIN_INLIERS:
             out.append(rec); continue
@@ -113,8 +167,13 @@ def main():
         rec["candidates"] = int(len(idx))
         if len(idx) < MIN_INLIERS:
             out.append(rec); continue
-        knn = bf.knnMatch(des, Dm[idx], k=2)
-        mm = [(x[0].queryIdx, idx[x[0].trainIdx]) for x in knn if len(x) == 2 and x[0].distance < RATIO * x[1].distance]
+        if use_xfeat:
+            mm = [(q, idx[j]) for q, j in XFeatFrames.match(des, Dm[idx])]
+        else:
+            knn = bf.knnMatch(des, Dm[idx], k=2)
+            mm = [(x[0].queryIdx, idx[x[0].trainIdx]) for x in knn if len(x) == 2 and x[0].distance < RATIO * x[1].distance]
+        t2 = time.perf_counter()
+        t_stage["matching"].append(t2 - t1)
         rec["matches"] = len(mm)
         if len(mm) < MIN_INLIERS:
             out.append(rec); continue
@@ -128,6 +187,7 @@ def main():
         except cv2.error:
             ok, inl = False, None
         t_all.append(time.perf_counter() - t0)
+        t_stage["pose"].append(time.perf_counter() - t2)
         if not ok or inl is None or len(inl) < MIN_INLIERS:
             rec["inliers"] = 0 if inl is None else int(len(inl))
             out.append(rec); continue
@@ -150,10 +210,14 @@ def main():
     E = np.array([o["err_ned"] for o in ok])
     A = np.array([o["dR_ned_deg"] for o in ok])
     print(f"{len(out)} frames, solved {len(ok)} ({100 * len(ok) / len(out):.0f}%); time/frame median {1000 * np.median(t_all):.0f} ms")
+    ms = {k: round(1000 * float(np.median(v))) for k, v in t_stage.items() if v}
+    print("median ms per stage: " + ", ".join(f"{k} {v}" for k, v in ms.items()))
     if len(ok):
         hz = np.hypot(E[:, 0], E[:, 1])
         print(f"horizontal error: median {np.median(hz):.3f} m, p90 {np.percentile(hz, 90):.3f} m; "
               f"N bias {np.median(E[:, 0]):+.3f}, E bias {np.median(E[:, 1]):+.3f}, D bias {np.median(E[:, 2]):+.3f} m")
+        print(f"horizontal error: mean {np.mean(hz):.3f} m, rms {np.sqrt(np.mean(hz ** 2)):.3f} m, "
+              f"p95 {np.percentile(hz, 95):.3f} m, max {np.max(hz):.3f} m")
         print(f"heading diff median {np.median(A[:, 2]):+.2f} deg, IQR {np.subtract(*np.percentile(A[:, 2], [75, 25])):.2f}; "
               f"inliers median {np.median([o['inliers'] for o in ok]):.0f}")
         for lim in (0.05, 0.1, 0.25, 0.5):
@@ -163,15 +227,18 @@ def main():
             Ef = np.array([o["err_fixed"] for o in fx])
             hf = np.hypot(Ef[:, 0], Ef[:, 1])
             print(f"ATTITUDE FROM INS, position only: {len(fx)} frames; horizontal error median {np.median(hf):.3f} m, p90 {np.percentile(hf, 90):.3f} m")
-    label = a.data or a.rec or a.job or "all"
+    label = (a.data or a.rec or a.job or "all") + (f"_sigma{a.max_sigma:g}" if a.max_sigma else "") + \
+        (f"_every{a.every}" if a.every > 1 else "") + (f"_first{a.limit}" if a.limit else "")
     stem = d / f"replay_{label}"
     with open(stem.with_suffix(".json"), "w") as f:
         json.dump(out, f)
     plot(out, stem.with_suffix(".png"))
     summary = {"replay": label, "frames": len(out), "solved": len(ok), "landmarks_used": int(len(P)),
-               "ms_per_frame_median": round(1000 * float(np.median(t_all)))}
+               "ms_per_frame_median": round(1000 * float(np.median(t_all))), "ms_per_stage_median": ms}
     if len(ok):
         summary.update(horizontal_err_m_median=float(np.median(hz)), horizontal_err_m_p90=float(np.percentile(hz, 90)),
+                       horizontal_err_m_mean=float(np.mean(hz)), horizontal_err_m_rms=float(np.sqrt(np.mean(hz ** 2))),
+                       horizontal_err_m_p95=float(np.percentile(hz, 95)), horizontal_err_m_max=float(np.max(hz)),
                        within_10cm_pct=round(100 * float((hz < 0.1).mean())), within_25cm_pct=round(100 * float((hz < 0.25).mean())),
                        heading_diff_deg_iqr=float(np.subtract(*np.percentile(A[:, 2], [75, 25]))))
     bench.record_step(d, "localise.py", a, summary)

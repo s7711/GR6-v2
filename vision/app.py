@@ -67,6 +67,11 @@ class Map:
         self.starts = np.searchsorted(self.obs_lm, np.arange(len(self.P) + 1))
         self.kf_R_nC, self.kf_p = z["kf_R_nC"], z["kf_p_cam"]
         self.kf_p_ins = z["kf_p_ins"] if "kf_p_ins" in z.files else None   # maps with their own poses (COLMAP)
+        # the detector the map was built with: ORB maps' features can be re-found here; COLMAP maps'
+        # (SIFT, XFeat) can't, so the overlay shows only their observations
+        steps = common.read_info(name).get("steps") or [{}]
+        self.detector = ("orb" if self.kf_p_ins is None
+                         else steps[0].get("settings", {}).get("detector", "sift"))
         self.orb_scale = common.orb_scale_of(z)
         self.orb = common.orb_for(z)
         self.kf_rec, self.kf_t = z["kf_rec"], z["kf_gps_s"]
@@ -228,18 +233,21 @@ def api_frame(kf):
 
 @app.route("/api/frame/<int:kf>/overlay")
 def api_overlay(kf):
-    """ORB features found in this image now (masked as when mapping), the
-    map observations made from it, and every landmark in view projected
-    with the keyframe's INS pose."""
+    """For ORB maps, ORB features found in this image now (masked as when
+    mapping); the map observations made from it; and every landmark in
+    view projected with the keyframe's pose - the INS's for ORB maps,
+    COLMAP's (aligned to the INS) for COLMAP maps. The legend's wording
+    comes with it, as it depends on the map."""
     m = _map()
     p = m.frame_path(kf) if 0 <= kf < len(m.kf_p) else None
     if p is None or not p.exists():
         abort(404)
     g = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
     R_nC = m.kf_R_nC[kf]
-    orb = m.orb
-    kp, octv, _ = common.orb_features(orb, g, common.horizon_mask(g.shape, R_nC, K, D), m.orb_scale, compute=False)
-    feats = [[round(float(x), 1), round(float(y), 1), int(o)] for (x, y), o in zip(kp, octv)]
+    feats = None
+    if m.detector == "orb":
+        kp, octv, _ = common.orb_features(m.orb, g, common.horizon_mask(g.shape, R_nC, K, D), m.orb_scale, compute=False)
+        feats = [[round(float(x), 1), round(float(y), 1), int(o)] for (x, y), o in zip(kp, octv)]
     o = m.kf_obs[m.kf_starts[kf]:m.kf_starts[kf + 1]]
     Xc = (m.P - m.kf_p[kf]) @ R_nC              # landmarks in camera axes
     front = (Xc[:, 2] > 0.5) & (np.linalg.norm(Xc, axis=1) < PROJECT_MAX_RANGE_M)
@@ -252,7 +260,11 @@ def api_overlay(kf):
     seen = {r["lm"] for r in observed}
     others = [[i, *xy] for i, xy in proj.items() if i not in seen]
     n = m.kf_rec[kf]
-    return jsonify(kf=kf, rec=str(n), file=m.kf_file[kf], features=feats, observed=observed, projected_only=others)
+    det = {"orb": "ORB", "sift": "SIFT", "xfeat": "XFeat"}.get(m.detector, m.detector)
+    return jsonify(kf=kf, rec=str(n), file=m.kf_file[kf], features=feats, observed=observed, projected_only=others,
+                   detector=det, observation_label=f"map observation ({det})",
+                   projection_label="landmark projected by INS" if m.detector == "orb"
+                   else "landmark projected with COLMAP's camera pose")
 
 
 # --- Capture grid page: plan and save a vision capture job (capture_grid.py) ---

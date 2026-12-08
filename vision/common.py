@@ -24,6 +24,7 @@ MAPS = DATA / "maps"                 # one folder per map: map.npz, tracks.npz, 
 DATASETS = {
     "grid1": {"recordings": ["261206_101653"], "note": "Vision grid stables, 0.3 m/s, 2026-12-06 (gloomy)"},
     "fig8": {"recordings": ["261206_100947"], "note": "figure-8s before grid1, 2026-12-06"},
+    "grid2": {"recordings": ["261206_111552", "261206_120314"], "note": "Vision grid stables again, slower, 2026-12-06 (after grid1)"},
 }
 MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears
 R_EARTH = 6378137.0

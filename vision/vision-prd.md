@@ -192,6 +192,8 @@ is still to do (see the queue).
 | 7 | FAST threshold 40 (tracks.py --fast-threshold 40) at 640 | Fewer, stronger corners, keeping fine-octave precision. At 20 the 1,500 budget, not the threshold, limits busy images | grid1_orb-f40_tgmgm | 14,116 landmarks, median 11 obs, sigma 5.3 cm, residual 2.1 px, 16.5k coinciding pairs left. Replay 8.3 cm, 148 ms/frame. Wall light is one landmark (2560, 21 obs): 21 of 148 (14%) |
 | 8 | FAST threshold 60 | As 7, further | grid1_orb-f60_tgmgm | 6,499 landmarks, sigma 4.9 cm, 6k pairs left. Replay 10.1 cm, 75 ms/frame. Wall light one landmark (6035, 11 cm off, 15 obs): 10% |
 | 9 | COLMAP 3.8 own pipeline (colmap/build.sh): SIFT 4,096/image, 16,518 INS-chosen pairs, incremental mapper + BA, calibration fixed | Benchmark map and a yardstick for the INS independent of our code | grid1_colmap-sift_sfm | All 921 keyframes registered in one model (SIFT 23 min, matching 2 h 25 min, mapper 2 h 45 min on 4 threads). 11,056 pairs verified. After a best-fit similarity to the INS (0 outliers): horizontal 5.0 cm median, 9.1 cm p90, 15 cm max; vertical 1.0 cm; heading median 0.06 deg, IQR 1.3 deg, p95 1.6 deg; roll/pitch IQR 0.15 deg. Most of the horizontal difference is a constant 3.9 cm along the camera's forward axis, the same at every speed (so not latency): the INS-to-camera lever arm is probably about 4 cm too far forward. Without it: 3.5 cm median, 6.7 cm p90. Map (triangulate, flat sigma, gate 4, min 3 obs, COLMAP poses): 78,436 landmarks, median 6 obs, reprojection 0.42 px median. Wall light: 53 landmarks within 15 cm, seen in 134 of 148 in-view keyframes (91%, vs 35% best ORB) |
+| 10 | COLMAP XFeat builds: 4096 on amundsen (COLMAP 3.8); SIFT 4096, XFeat 2048 and 1024 on nilsen (COLMAP 3.10, 8 threads) | XFeat as the map's detector; fewer features; a faster machine | grid1_colmap-xfeat_sfm, grid1_nilsen-sift_sfm, grid1_nilsen-xfeat2048_sfm, grid1_nilsen-xfeat1024_sfm | All register 921/921. Horizontal vs INS (all frames, not only alignment inliers): XFeat 4096/3.8 median 5.1, mean 5.3, max 13.7 cm; XFeat 2048/3.10 3.3/3.6/15.0 cm; XFeat 1024/3.10 3.4/3.8/14.2 cm; SIFT/3.10 2.6 cm median but 134 frames over 20 cm and 6.2 m max (one north-east stretch underground - Ben in the viewer). **Forward camera-axis offset: -3.7/-3.9 cm with 3.8 (XFeat and SIFT), -0.8 and +0.1 cm with 3.10 (XFeat 2048/1024), in every speed band** - it came from COLMAP 3.8, not the lever arm or lens. XFeat 1024 still has a north error that varies with direction of travel (+3 cm going west, -4 cm going east, east error flat): not body-fixed. Build times: XFeat 4096 on amundsen about 28 h (mapper 25 h); on nilsen SIFT 5.0 h, XFeat 2048 4.3 h, XFeat 1024 1.5 h. nilsen's 3.10 logs hundreds of "CHOLMOD: matrix not positive definite" solver failures (none on 3.8) that slow its mapper. XFeat reprojection 1.3-1.6 px vs SIFT 0.5 px, but tighter landmarks (sigma median 6-7 cm vs 10 cm). Ben: 4096 keeps landmarks on the plain painted stable doors that 1024 loses - per-image top_k spends the budget on texture |
+| 11 | Localise grid2 (other drive, same afternoon) against grid1_nilsen-xfeat1024_sfm: XFeat 1024 per frame, mutual-nearest match to landmark descriptors (colmap/xfeat_landmarks.py: mean of the observations' cached XFeat descriptors), PnP RANSAC with no pose prior; all landmarks / sigma < 10 cm / < 5 cm | Ben: does the map position a different drive, and does keeping only well-placed landmarks help? | grid1_nilsen-xfeat1024_sfm | 3,610 frames (turns over 5 deg/s skipped), **all solved**. All 38,696 landmarks: horizontal median 3.9, mean 4.4, rms 5.2, p95 9.1, max 37 cm; 96% within 10 cm; bias N +0.3, E +0.1 cm. Sigma < 10 cm (23,305): 4.0/4.6/5.6/9.9/40 cm. Sigma < 5 cm (14,538): 4.1/4.7/5.8/9.9/69 cm. So dropping uncertain landmarks costs a little accuracy and saves matching time (51 -> 30 -> 20 ms on nilsen). Time per frame on amundsen (61-frame sample, 4 torch threads, nice 19): 1.1 s = XFeat 839 + matching 244 + pose 7 ms; on nilsen 175 ms. Vision heading minus INS: median +0.7 deg, IQR 3.0 deg; holding the attitude at the INS's and solving position only gives 27 cm median - the INS attitude and the map disagree by around a degree or more |
 
 Side findings:
 - **Covariance is optimistic about 3x.** Duplicates of one corner sit
@@ -229,8 +231,21 @@ over fixed thresholds.
 5. **INS pose error in the map**: bundle adjustment with the INS as a
    prior (COLMAP's result shows how much it matters). Would fix the
    optimistic covariance and the rejected good matches.
+   Ben (2026-12-08): also fixes the map's orientation and position
+   directly (grid2 against grid1's XFeat map shows a ~1 deg heading
+   difference), and lets maps that are only joined through the INS hang
+   together - e.g. map indoors and leave by a different door. Newer
+   COLMAP releases have position priors in the mapper (check what
+   nilsen's 3.10 offers); otherwise our own BA. Weight the INS loosely:
+   a map pulled hard onto the INS would feed the INS's own errors back
+   to it as vision updates (5b).
 5a. **The 4 cm forward offset and lens self-calibration** (to
-   investigate, not scheduled; Ben 2026-12-07). COLMAP's cameras sit a
+   investigate, not scheduled; Ben 2026-12-07). **Update 2026-12-08: the
+   offset comes from COLMAP 3.8, not the camera** - the same grid1 build
+   with COLMAP 3.10 (nilsen) gives forward -0.8 cm (XFeat 2048) and
+   +0.1 cm (XFeat 1024) in every speed band, against -3.7/-3.9 cm with
+   3.8 for both XFeat and SIFT (test 10). The steps below drop down the
+   list; kept for the record. COLMAP's cameras sit a
    constant ~3.9 cm behind the INS camera point along the forward axis,
    at every speed (test 9). The CAD confirms d_xc_b and the antenna
    lever arm, and the xNAV outputs its measurement point, so suspect our
@@ -240,9 +255,48 @@ over fixed thresholds.
    check the new calibration on another recording. Matters because a
    consistent vision-vs-RTK offset would be absorbed by the Kalman filter
    as e.g. an accelerometer bias.
+   Order agreed with Ben (2026-12-07): (1) self-calibration as above;
+   (2) aruco cross-check from the boresight runs (1-3 m range, where a
+   focal-length error acts differently); (3) recalibrate the lens with
+   the board reaching the corners. Last resort: a rear camera (second Pi
+   over ethernet) - an error in camera axes would flip sign between the
+   two, one in body axes wouldn't. Ben would fit that rather than turn
+   the existing camera (which would mean redoing the boresight).
+   (4) Ben (2026-12-07): localise against the COLMAP map using only the
+   "expected good" landmarks (sigma under 5-10 cm - plenty of them for a
+   fix) and see whether the 3.9 cm changes. If it shrinks, the offset
+   comes from poorly placed (distant, narrow-angle) points; if not, from
+   the camera or calibration. localise.py already has --max-sigma; it
+   would also cut time per frame for the live pose.
+   **If the lens calibration changes (shared/camera-cal.yaml), the
+   boresight (hpr_cb) must be redone** - it was solved with the old one.
+   Either re-solve from the saved boresight sessions
+   (aruco/data/boresight/*.jsonl keep each detection's raw marker-corner
+   pixels and INS pose; not swept, back to 2026-09) with the new
+   calibration, or drive the radial fan again. Ben (2026-12-07): adopting
+   COLMAP's self-calibration is an option if it holds on a second
+   recording; he may also get a ChArUco board made or borrowed (the
+   current 4x6 checkerboard has to be fully in view, so the image
+   corners were never covered).
 5b. **xNAV with vision updates instead of GNSS** (Ben, 2026-12-07; to add
    once a cross-day map is trusted): GAD position (and heading) from
    visual pose with GNSS off, RTK as the truth.
+5c. **Live pose speed** (Ben, 2026-12-08: not yet - accuracy first).
+   Baseline: grid2 frames against grid1's XFeat-1024 map take 1.1 s per
+   frame on amundsen (XFeat 839 ms, matching 244 ms, pose 7 ms; 4 torch
+   threads, nice 19, robot services running) against the 0.5 s target.
+   Options, cheapest first:
+   - ONNX Runtime in place of PyTorch (XFeat exports to ONNX; on ARM
+     often around 2x faster), then 8-bit quantisation;
+   - smaller input: XFeat took 304 ms at 480x360 and 169 ms at 320x240
+     (PyTorch) - needs a map built at the same size, or a check of how
+     well a full-size map matches;
+   - XFeat at 512 features per frame (Ben): less matching, fewer
+     landmarks; build a 512 map and localise grid2 against it as for
+     1024;
+   - matching: only landmarks under a sigma limit, and a cheaper
+     candidate selection (see 7);
+   - hardware last: Pi 5 in the next robot rather than a refit.
 6. **Landmark summarisation** (Ben): fewer, reliably re-found landmarks
    with good spread. Needs more runs on different days and in different
    light.

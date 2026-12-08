@@ -90,13 +90,13 @@
       <div id="imgInfo" class="small text-body-secondary mb-1">Click a thumbnail to see that image's features (it opens in the Image tab).</div>
       <div class="small text-body-secondary mb-1">Click a green circle in the image to select that landmark instead.</div>
       <div class="legend mt-1 d-none" id="legend">
-        <span><i class="sw" style="background:#ffd23f"></i>ORB feature found</span>
-        <span><i class="sw" style="background:#2ecc71"></i>map observation</span>
-        <span><i class="sw" style="background:#e74c3c"></i>landmark projected by INS</span>
+        <span id="lgFeat"><i class="sw" style="background:#ffd23f"></i>ORB feature found</span>
+        <span><i class="sw" style="background:#2ecc71"></i><span id="lgObs">map observation</span></span>
+        <span><i class="sw" style="background:#e74c3c"></i><span id="lgProj">landmark projected by INS</span></span>
         <span><i class="sw" style="background:#5dade2"></i>projected, not observed</span>
         <span><i class="sw" style="background:#ff4dff"></i>selected landmark</span>
       </div>
-      <div class="form-check form-check-inline small mt-1">
+      <div class="form-check form-check-inline small mt-1" id="ovFeatBox">
         <input class="form-check-input" type="checkbox" id="ovFeat" checked><label class="form-check-label" for="ovFeat">features</label></div>
       <div class="form-check form-check-inline small">
         <input class="form-check-input" type="checkbox" id="ovObs" checked><label class="form-check-label" for="ovObs">observations</label></div>
@@ -348,11 +348,17 @@ async function showImage(kf, lm) {
     (await fetch(`/api/frame/${kf}/overlay${M.q}`)).json(),
     new Promise(res => { const im = new Image(); im.onload = () => res(im); im.src = `/api/frame/${kf}.jpg${M.q}`; })]);
   lastOverlay = { ov, img, lm };
+  // the legend follows the map: ORB maps show ORB features re-found now; COLMAP maps (SIFT, XFeat) only their observations
+  const hasFeat = Array.isArray(ov.features);
+  document.getElementById("lgFeat").classList.toggle("d-none", !hasFeat);
+  document.getElementById("ovFeatBox").classList.toggle("d-none", !hasFeat);
+  document.getElementById("lgObs").textContent = ov.observation_label;
+  document.getElementById("lgProj").textContent = ov.projection_label;
   drawOverlay();
   const errs = ov.observed.filter(o => o.proj).map(o => Math.hypot(o.px[0] - o.proj[0], o.px[1] - o.proj[1])).sort((a, b) => a - b);
   const med = errs.length ? errs[Math.floor(errs.length / 2)].toFixed(1) : "-";
   document.getElementById("imgInfo").innerHTML =
-    `Keyframe ${kf} (${ov.rec} / ${ov.file}): ${ov.features.length} ORB features, ` +
+    `Keyframe ${kf} (${ov.rec} / ${ov.file}): ` + (hasFeat ? `${ov.features.length} ORB features, ` : "") +
     `${ov.observed.length} used in the map; observation vs INS projection median <b>${med} px</b>.`;
 }
 
@@ -363,7 +369,7 @@ function drawOverlay() {
   const circle = (p, r, c) => { x.strokeStyle = c; x.beginPath(); x.arc(p[0], p[1], r, 0, 7); x.stroke(); };
   const cross = (p, r, c) => { x.strokeStyle = c; x.beginPath(); x.moveTo(p[0] - r, p[1]); x.lineTo(p[0] + r, p[1]); x.moveTo(p[0], p[1] - r); x.lineTo(p[0], p[1] + r); x.stroke(); };
   if (document.getElementById("ovProj").checked) ov.projected_only.forEach(([i, u, v]) => cross([u, v], 2, "#5dade2"));
-  if (document.getElementById("ovFeat").checked) ov.features.forEach(([u, v, o]) => circle([u, v], 2 * Math.pow(1.2, o), "rgba(255,210,63,.6)"));
+  if (ov.features && document.getElementById("ovFeat").checked) ov.features.forEach(([u, v, o]) => circle([u, v], 2 * Math.pow(1.2, o), "rgba(255,210,63,.6)"));
   if (document.getElementById("ovObs").checked) ov.observed.forEach(o => {
     circle(o.px, 3, "#2ecc71");
     if (o.proj) { cross(o.proj, 3, "#e74c3c"); x.strokeStyle = "#e74c3c"; x.beginPath(); x.moveTo(...o.px); x.lineTo(...o.proj); x.stroke(); }

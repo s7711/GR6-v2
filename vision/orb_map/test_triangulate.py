@@ -39,7 +39,8 @@ def make_tracks(path, outlier_frac, seed=1, T=400, K=12):
 def run(tmp, outlier_frac):
     tracks, out = Path(tmp) / "tracks.npz", Path(tmp) / "map.npz"
     pts = make_tracks(tracks, outlier_frac)
-    subprocess.run([sys.executable, str(HERE / "triangulate.py"), str(tracks), str(out), "--gate", "3"],
+    # triangulate.py takes a map folder (reads its tracks.npz, writes its map.npz)
+    subprocess.run([sys.executable, str(HERE / "triangulate.py"), str(Path(tmp).resolve()), "--gate", "3"],
                    check=True, capture_output=True)
     return pts, np.load(out)
 
