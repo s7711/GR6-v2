@@ -110,11 +110,12 @@ def main():
     a = ap.parse_args()
     cv2.setNumThreads(1)
 
-    K, D = bench.load_cal(0.5)
-    F = K[0, 0]
     W, H = 640, 480
     d = bench.map_dir(a.map)
     m = np.load(d / "map.npz")
+    K, D = bench.map_lens(m)
+    F = K[0, 0]
+    print(f"lens: {'the map' if 'K' in m.files else 'calibration'}'s, fx {K[0, 0]:.2f} fy {K[1, 1]:.2f}")
     use_xfeat = "xfeat_des" in m.files
     P, Dm = m["points"], (m["xfeat_des"].astype(np.float32) if use_xfeat else m["descriptors"])
     if a.max_sigma:
@@ -203,6 +204,7 @@ def main():
             rec.update(err_fixed=(p_fix - r["p_cam"]).tolist(), inliers_fixed=int(ok_fix.sum()))
         rng = np.linalg.norm(X[inl] - p_v, axis=1)
         rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
+                   err_cam=(r["R_nC"].T @ err).tolist(),
                    median_range=float(np.median(rng)), landmarks=[int(mm[i][1]) for i in inl])
         out.append(rec)
 
@@ -216,6 +218,9 @@ def main():
         hz = np.hypot(E[:, 0], E[:, 1])
         print(f"horizontal error: median {np.median(hz):.3f} m, p90 {np.percentile(hz, 90):.3f} m; "
               f"N bias {np.median(E[:, 0]):+.3f}, E bias {np.median(E[:, 1]):+.3f}, D bias {np.median(E[:, 2]):+.3f} m")
+        Ec = np.array([o["err_cam"] for o in ok])
+        print(f"bias in camera axes (median): forward {np.median(Ec[:, 2]):+.3f}, right {np.median(Ec[:, 0]):+.3f}, "
+              f"down {np.median(Ec[:, 1]):+.3f} m")
         print(f"horizontal error: mean {np.mean(hz):.3f} m, rms {np.sqrt(np.mean(hz ** 2)):.3f} m, "
               f"p95 {np.percentile(hz, 95):.3f} m, max {np.max(hz):.3f} m")
         print(f"heading diff median {np.median(A[:, 2]):+.2f} deg, IQR {np.subtract(*np.percentile(A[:, 2], [75, 25])):.2f}; "

@@ -14,16 +14,21 @@
 #   MAPPER=colmap4   map with COLMAP 4 (pycolmap, c4_build.py; x86-64 only)
 #                    instead of the colmap command; xfeat only.
 #   PRIOR_SIGMA=S    with colmap4: INS camera positions as priors, S m per axis.
+#   REFINE_FOCAL=1   with colmap4: bundle adjustment refines the focal length;
+#                    the map keeps its lens. Recommended (tests 13/14):
+#                    MAPPER=colmap4 PRIOR_SIGMA=0.02 REFINE_FOCAL=1.
+#   SEED=N           with colmap4: the mapper's random seed.
 #   THREADS (3), MAX_FEATURES (SIFT, 4096)
 #   VISION_PY  python with numpy/cv2/matplotlib (default: the repo venv, else ~/venv-torch)
 #   TORCH_PY   python with torch, for XFeat (default ~/venv-torch)
 #   C4_PY      python with pycolmap 4 (default ~/venv-colmap4)
 # Map: data/maps/<data>_<mapper>-<det>_sfm, mapper = colmap, colmap4 or
-#   colmap4p<cm> (with priors) - e.g. grid1_colmap4p10-xfeat1024_sfm.
+#   colmap4p<cm> (with priors), then f (focal refined) and s<N> (seed) -
+#   e.g. grid1_colmap4p2f-xfeat1024_sfm.
 # Log: data/logs/<map>.log, ending "=== ... DONE exit <status>".
 set -o pipefail
 SRC=$1; DATA=$2; DET=${3:-sift}
-[ -z "$SRC" ] || [ -z "$DATA" ] && { sed -n 2,26p "$0"; exit 2; }
+[ -z "$SRC" ] || [ -z "$DATA" ] && { sed -n 2,28p "$0"; exit 2; }
 cd "$(dirname "$0")"
 TH=${THREADS:-3}
 MAPPER=${MAPPER:-colmap}
@@ -48,6 +53,8 @@ MTAG=colmap
 if [ "$MAPPER" = colmap4 ]; then
   [ $KIND = xfeat ] || { echo "MAPPER=colmap4 is for xfeat builds"; exit 2; }
   MTAG=colmap4; [ -n "$PRIOR_SIGMA" ] && MTAG=colmap4p$(awk "BEGIN{print int($PRIOR_SIGMA*100+0.5)}")
+  [ "$REFINE_FOCAL" = 1 ] && MTAG=${MTAG}f
+  [ -n "$SEED" ] && MTAG=${MTAG}s$SEED
   MWS=${WS}_$MTAG                      # its own workspace; features and matches reused from $WS
   VER=$($C4_PY -c "import pycolmap; print(pycolmap.__version__)" 2>/dev/null) ||
     { echo "no pycolmap at $C4_PY: COLMAP 4 runs on an x86-64 build machine (vision/SETUP.md)"; exit 2; }
@@ -85,7 +92,8 @@ fi &&
 if [ "$MAPPER" = colmap4 ]; then
   echo "=== $(date -Is) COLMAP 4 database, verification and mapper" &&
   nice -n 19 $C4_PY c4_build.py "$WS" "$MWS" --threads $TH \
-     ${PRIOR_SIGMA:+--prior-sigma $PRIOR_SIGMA --ins-tracks ../data/maps/$SRC/tracks.npz} 2>&1 | grep --line-buffered -vE "^[IW][0-9]{8} "
+     ${PRIOR_SIGMA:+--prior-sigma $PRIOR_SIGMA --ins-tracks ../data/maps/$SRC/tracks.npz} \
+     $([ "$REFINE_FOCAL" = 1 ] && echo --refine-focal) ${SEED:+--seed $SEED} 2>&1 | grep --line-buffered -vE "^[IW][0-9]{8} "
 else
   echo "=== $(date -Is) mapper" &&
   rm -rf "$WS/sparse" && mkdir -p "$WS/sparse" &&

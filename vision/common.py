@@ -44,6 +44,23 @@ def load_cal(scale):
     return K, D
 
 
+def colmap_lens(params):
+    """COLMAP FULL_OPENCV camera params (fx fy cx cy k1 k2 p1 p2 k3 k4 k5 k6;
+    pixel centres at +0.5) -> OpenCV K, D for the same image size."""
+    p = np.asarray(params, float)
+    K = np.array([[p[0], 0, p[2] - 0.5], [0, p[1], p[3] - 0.5], [0, 0, 1]])
+    return K, p[4:12].reshape(1, -1)
+
+
+def map_lens(z):
+    """A map's own lens (K, D, saved by colmap/to_map.py and carried on by
+    triangulate.py) if it has one, else the calibration at 640x480. Maps
+    whose lens was refined in bundle adjustment must be used with it."""
+    if "K" in z.files:
+        return z["K"].astype(np.float64), z["D"].astype(np.float64)
+    return load_cal(0.5)
+
+
 def load_rows(rec_dir=RECORDINGS, names=None):
     """Frames with nav and |Wz| <= MAX_WZ. NED origin = first frame of ALL
     recordings, so maps and replays share it. `names`: optional set of

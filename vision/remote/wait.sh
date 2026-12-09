@@ -7,5 +7,5 @@
 . "$(dirname "$0")/host.sh"
 [ -n "$1" ] || { sed -n 2,6p "$0"; exit 2; }
 LOG=$BUILD_DIR/vision/data/logs/remote_$1.log
-until ssh -o ConnectTimeout=10 $BUILD_HOST "grep -q '^=== .* END exit' $LOG" 2>/dev/null; do sleep 60; done
+until ssh -o ConnectTimeout=10 $BUILD_HOST "grep -qE '^=== [0-9T:+-]+ END exit [0-9]+$' $LOG" 2>/dev/null; do sleep 60; done
 ssh $BUILD_HOST "tail -${2:-25} $LOG"

@@ -105,6 +105,15 @@ def main():
                     key=lambda p: sum(1 for l in (p / "images.txt").read_text().splitlines() if not l.startswith("#")))
     images, points = read_model(models[-1])
     print(f"{len(models)} model(s); using {models[-1].name}: {len(images)} images, {len(points)} points")
+    # the model's lens: the calibration, or refined by the bundle adjustment (c4_build.py --refine-focal);
+    # saved with the map, and triangulate.py / localise.py / the viewer use it
+    cam = [l.split() for l in (models[-1] / "cameras.txt").read_text().splitlines() if l.strip() and not l.startswith("#")]
+    if len(cam) != 1 or cam[0][1] != "FULL_OPENCV":
+        raise SystemExit(f"expected one FULL_OPENCV camera, got {[c[1] for c in cam]}")
+    K, D = common.colmap_lens(list(map(float, cam[0][4:])))
+    K0, _ = common.load_cal(0.5)
+    print(f"lens: fx {K[0, 0]:.2f} fy {K[1, 1]:.2f} (calibration {K0[0, 0]:.2f} {K0[1, 1]:.2f}), "
+          f"cx {K[0, 2]:.2f} cy {K[1, 2]:.2f}")
 
     # registered keyframes, in keyframe order
     reg = sorted(images, key=lambda i: images[i]["name"])
@@ -128,6 +137,7 @@ def main():
     summ = {
         "images": int(len(z["kf_rec"])), "registered": len(reg), "models": len(models), "points": len(points),
         "reproj_px_mean": float(np.mean([p["err"] for p in points.values()])),
+        "lens_fx_fy": [round(float(K[0, 0]), 3), round(float(K[1, 1]), 3)],
         "scale_m_per_unit": float(s), "alignment_outliers": int((~inl).sum()),
         "horizontal_diff_cm": {"median": 100 * float(np.median(hz[inl])), "p90": 100 * float(np.percentile(hz[inl], 90)),
                                "max": 100 * float(hz[inl].max())},
@@ -147,7 +157,6 @@ def main():
         "att_diff_deg_ned": dang.tolist(), "inlier": inl.tolist()}))
 
     # observations -> tracks.npz (same format as tracks.py; poses are COLMAP's, aligned)
-    K, D = common.load_cal(0.5)
     scales = keypoint_scales(ws / "database.db", set(reg))
     row_of = {iid: r for r, iid in enumerate(reg)}
     pid_index = {pid: n for n, pid in enumerate(sorted(points))}
@@ -166,7 +175,7 @@ def main():
         obs_xn=common.normalised(o_px, K, D), obs_octave=octave, obs_des=np.zeros((len(o_t), 32), np.uint8),
         kf_R_nC=R_v, kf_p_cam=C_v, kf_R_ins=R_ins, kf_p_ins=C_ins,
         kf_rec=z["kf_rec"][kfs], kf_gps_s=gps, kf_file=z["kf_file"][kfs],
-        kf_orb_scale=np.ones(len(reg)), kf_orb_fast=np.full(len(reg), common.ORB_FAST), F=float(K[0, 0]))
+        kf_orb_scale=np.ones(len(reg)), kf_orb_fast=np.full(len(reg), common.ORB_FAST), F=float(K[0, 0]), K=K, D=D)
     common.record_step(out, "colmap (build.sh + to_map.py)", a, summ, inputs=(a.tracks_map, str(ws)), start=True)
     info = common.read_info(out)
     if not info.get("comment"):

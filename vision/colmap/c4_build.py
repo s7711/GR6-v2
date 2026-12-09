@@ -10,13 +10,15 @@ keyframe gets its INS camera position (NED, metres: from the tracks
 map's tracks.npz, --ins-tracks, whose keyframe k is image kfNNNN.jpg
 with NNNN = k as prepare.py names them; or an .npy with one row per
 image in name order, --ins-positions) as a prior with
-standard deviation S on each axis and a robust loss, so the map comes
-out in the INS frame. Weight it loosely (Ben, 2026-12-08): pulled hard
-onto the INS, the map would hand the INS its own errors back as vision
-updates.
+standard deviation S on each axis (robust loss with --prior-robust), so
+the map comes out in the INS frame. Ben (2026-12-08): weight it loosely,
+or the map would hand the INS its own errors back as vision updates; but
+tests 13/14 (2026-12-09) found tight priors (S = 0.02) with --refine-focal
+are what remove the forward bias, as the images alone can't tell focal
+length from forward position on the grid drives.
 
 Runs where pycolmap has wheels (x86-64 Linux, not the Pi):
-  ~/venv-colmap4/bin/python c4_build.py <xfeat_ws> <out_ws> [--prior-sigma S --ins-tracks F] [--threads N]
+  ~/venv-colmap4/bin/python c4_build.py <xfeat_ws> <out_ws> [--prior-sigma S --ins-tracks F] [--prior-robust] [--threads N] [--seed N] [--refine-focal] [--global-mapper]
 Normally run by build.sh (MAPPER=colmap4, PRIOR_SIGMA=S), which then
 makes the map with to_map.py / triangulate.py.
 """
@@ -56,6 +58,12 @@ def main():
     ap.add_argument("--ins-tracks", help="the tracks map's tracks.npz (INS camera positions by keyframe)")
     ap.add_argument("--ins-positions", help="or an .npy, INS camera positions (NED, m), one row per image in name order")
     ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--prior-robust", action="store_true",
+                    help="robust loss on the priors, as in tests 12/14; off by default - with tight priors "
+                         "it lets go of them where the map wanders")
+    ap.add_argument("--seed", type=int, default=-1, help="mapper random seed (-1: COLMAP's default)")
+    ap.add_argument("--refine-focal", action="store_true", help="let bundle adjustment refine the focal length (distortion stays fixed)")
+    ap.add_argument("--global-mapper", action="store_true", help="global SfM (GLOMAP) instead of incremental; no priors")
     a = ap.parse_args()
     src, ws = Path(a.xfeat_ws).resolve(), Path(a.out_ws).resolve()
     ws.mkdir(parents=True, exist_ok=True)
@@ -108,22 +116,40 @@ def main():
     print(f"verified ({time.time() - t1:.0f}s)", flush=True)
 
     t2 = time.time()
-    mo = pycolmap.IncrementalPipelineOptions()
-    mo.num_threads = a.threads
-    mo.ba_refine_focal_length = False
-    mo.ba_refine_principal_point = False
-    mo.ba_refine_extra_params = False
-    mo.use_prior_position = a.prior_sigma > 0
-    mo.use_robust_loss_on_prior_position = True
     sparse = ws / "sparse"
     shutil.rmtree(sparse, ignore_errors=True)
     sparse.mkdir()
-    recs = pycolmap.incremental_mapping(db_path, ws / "images", sparse, mo)
+    if a.global_mapper:
+        if a.prior_sigma > 0:
+            raise SystemExit("--global-mapper takes no priors")
+        go = pycolmap.GlobalPipelineOptions()
+        go.num_threads = a.threads
+        go.random_seed = a.seed
+        ba = go.mapper.bundle_adjustment
+        for k in ("refine_focal_length", "refine_principal_point", "refine_extra_params"):
+            if hasattr(ba, k):
+                setattr(ba, k, a.refine_focal and k == "refine_focal_length")
+        print("global BA options:", {k: getattr(ba, k) for k in dir(ba) if k.startswith("refine_")}, flush=True)
+        recs = pycolmap.global_mapping(db_path, ws / "images", sparse, go)
+    else:
+        recs = None
+    mo = pycolmap.IncrementalPipelineOptions()
+    mo.num_threads = a.threads
+    mo.random_seed = a.seed
+    mo.ba_refine_focal_length = a.refine_focal
+    mo.ba_refine_principal_point = False
+    mo.ba_refine_extra_params = False
+    mo.use_prior_position = a.prior_sigma > 0
+    mo.use_robust_loss_on_prior_position = a.prior_robust
+    if recs is None:
+        recs = pycolmap.incremental_mapping(db_path, ws / "images", sparse, mo)
     for i, rec in recs.items():
         d = sparse / str(i)
         d.mkdir(exist_ok=True)
         rec.write_text(d)
         print(f"model {i}: {rec.num_reg_images()} images, {rec.num_points3D()} points", flush=True)
+        for c in rec.cameras.values():
+            print(f"model {i} camera: {list(c.params)}", flush=True)
     print(f"mapper {time.time() - t2:.0f}s; total {time.time() - t0:.0f}s", flush=True)
 
 

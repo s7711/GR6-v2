@@ -84,7 +84,11 @@ class Problem:
             J[:, 1, 2] = -Xc[:, 1] / z ** 2
             J = J @ self.R_Cn
             w = (self.w * self.active)[:, None, None]
-            H = bincount3(self.t, np.transpose(J, (0, 2, 1)) @ (w * J), self.T) + 1e-12 * np.eye(3)
+            H = bincount3(self.t, np.transpose(J, (0, 2, 1)) @ (w * J), self.T)
+            # damping scaled to each H: a point almost in a camera's plane (z ~ 0) gives a huge,
+            # rank-deficient H that a fixed 1e-12 can't regularise (singular-matrix crash, 2026-12-09);
+            # such tracks fail the gates later anyway
+            H = H + (1e-9 * np.trace(H, axis1=1, axis2=2)[:, None, None] + 1e-12) * np.eye(3)
             g = bincount3(self.t, np.einsum("nji,nj->ni", J, r * w[:, :, 0]), self.T)
             X = X - np.linalg.solve(H, g[:, :, None])[:, :, 0]
         return X, H
@@ -202,7 +206,7 @@ def main():
     lm_of_track = np.full(pb.T, -1); lm_of_track[idx] = np.arange(len(idx))
     o = np.where(pb.active & keep[pb.t])[0]
     o = o[np.argsort(lm_of_track[pb.t[o]], kind="stable")]
-    extra = {k: z[k] for k in ("kf_R_nC", "kf_p_cam", "kf_rec", "kf_gps_s", "kf_file", "kf_orb_scale", "kf_orb_fast", "kf_R_ins", "kf_p_ins") if k in z.files}
+    extra = {k: z[k] for k in ("kf_R_nC", "kf_p_cam", "kf_rec", "kf_gps_s", "kf_file", "kf_orb_scale", "kf_orb_fast", "kf_R_ins", "kf_p_ins", "K", "D") if k in z.files}
     np.savez_compressed(d / "map.npz", points=X[idx], descriptors=np.array(pdes), cov=cov[idx], sigma_max=sig_max[idx],
                         n_obs=np.array(nobs), n_recordings=np.array(nrec), reproj=np.array(rep),
                         tri_angle=tri_angle[idx],

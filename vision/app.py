@@ -39,7 +39,6 @@ app = Flask(__name__)
 use_shared_templates(app)
 use_shared_static(app)
 _lock = threading.Lock()
-K, D = common.load_cal(0.5)
 
 
 def _created(d):
@@ -66,6 +65,7 @@ class Map:
         self.obs_px, self.obs_oct, self.obs_err = z["obs_px"], z["obs_octave"], z["obs_err_px"]
         self.starts = np.searchsorted(self.obs_lm, np.arange(len(self.P) + 1))
         self.kf_R_nC, self.kf_p = z["kf_R_nC"], z["kf_p_cam"]
+        self.K, self.D = common.map_lens(z)
         self.kf_p_ins = z["kf_p_ins"] if "kf_p_ins" in z.files else None   # maps with their own poses (COLMAP)
         # the detector the map was built with: ORB maps' features can be re-found here; COLMAP maps'
         # (SIFT, XFeat) can't, so the overlay shows only their observations
@@ -246,13 +246,13 @@ def api_overlay(kf):
     R_nC = m.kf_R_nC[kf]
     feats = None
     if m.detector == "orb":
-        kp, octv, _ = common.orb_features(m.orb, g, common.horizon_mask(g.shape, R_nC, K, D), m.orb_scale, compute=False)
+        kp, octv, _ = common.orb_features(m.orb, g, common.horizon_mask(g.shape, R_nC, m.K, m.D), m.orb_scale, compute=False)
         feats = [[round(float(x), 1), round(float(y), 1), int(o)] for (x, y), o in zip(kp, octv)]
     o = m.kf_obs[m.kf_starts[kf]:m.kf_starts[kf + 1]]
     Xc = (m.P - m.kf_p[kf]) @ R_nC              # landmarks in camera axes
     front = (Xc[:, 2] > 0.5) & (np.linalg.norm(Xc, axis=1) < PROJECT_MAX_RANGE_M)
     idx = np.where(front)[0]
-    uv = cv2.projectPoints(Xc[idx], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2) if len(idx) else np.zeros((0, 2))
+    uv = cv2.projectPoints(Xc[idx], np.zeros(3), np.zeros(3), m.K, m.D)[0].reshape(-1, 2) if len(idx) else np.zeros((0, 2))
     inside = (uv[:, 0] >= 0) & (uv[:, 0] < W) & (uv[:, 1] >= 0) & (uv[:, 1] < H)
     proj = {int(i): uv[k].round(1).tolist() for k, (i, ok) in enumerate(zip(idx, inside)) if ok}
     observed = [{"lm": int(m.obs_lm[j]), "px": m.obs_px[j].round(1).tolist(), "err_px": round(float(m.obs_err[j]), 2),
