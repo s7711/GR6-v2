@@ -105,7 +105,8 @@ and the robot should pause instead of overshooting.
 
 **Stall cutoff (Pico firmware 261128+, after the 2026-11-05 driver
 burn-out):** if either motor is driven at PWM ≥ 60 (of 255) and its
-encoder moves fewer than 2 counts in 500 ms, the firmware coasts *both*
+encoder moves fewer than 2 counts in 1.5 s (500 ms before firmware
+261210#1: that tripped on ordinary starts on gravel), the firmware coasts *both*
 motors, disables the control loop and latches a fault (`SF` telemetry).
 While latched, nonzero `SV` commands are ignored; the next `SV 0 0` (or
 the 500 ms command timeout) clears it. Both motors, not just the jammed

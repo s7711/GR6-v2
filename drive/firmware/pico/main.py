@@ -31,7 +31,7 @@ from machine import ADC, PWM, Pin, time_pulse_us
 
 import gr6_pins as pins
 
-VERSION = "261129#1.GR6"
+VERSION = "261210#1.GR6"
 
 # ---- Power latch: first thing we do, full stop ----
 pwr_en = Pin(pins.PWR_12V_EN, Pin.OUT)
@@ -399,11 +399,17 @@ def rm_set_motor_speed(motor_speed):
 # as "SF <left> <right>" (1 = that side tripped), sent at once when it
 # trips or clears and every telemetry cycle while it's set.
 #
-# Slowest legitimate speed this still allows: 2 counts in 0.5 s = 4
-# counts/s, ~1.5 cm/s at 261 counts/m.
+# STALL_CUTOFF_MS was 500 until 2026-12-10: it tripped on ordinary starts
+# on gravel, where the speed loop takes ~1 s to wind the PWM up enough to
+# break a wheel free (Ben: "it gives up a little easily"). 1500 ms still
+# catches a real jam; the DRV8871s' ~2 A current limit makes the longer
+# stall safe for the hardware.
+#
+# Slowest legitimate speed this still allows: 2 counts in 1.5 s = 1.3
+# counts/s, ~0.5 cm/s at 261 counts/m.
 STALL_MIN_PWM = 60
 STALL_MIN_COUNTS = 2
-STALL_CUTOFF_MS = 500
+STALL_CUTOFF_MS = 1500
 STALL_TICKS = STALL_CUTOFF_MS // CTRL_LOOP_STEP_MS
 
 LM_stall_ticks, RM_stall_ticks = 0, 0
