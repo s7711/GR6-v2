@@ -31,6 +31,7 @@ SYSSTATS_POLL_SECONDS = 3
 MANAGER_SERVICE_NAME = "manager"
 CONFIG_BACKUP_DIR = Path(__file__).resolve().parent / "config-backup"
 JOURNAL_LINES = 200
+BSSID_NAMES = load_config()["services"]["network"].get("bssid_names") or {}  # the header's "Wifi(K)" access-point letter - see shared/sysstats.py read_wifi_ap
 POWER_OFF_DELAY_S = 20  # gives the Pi's own clean shutdown this long before the pico physically cuts power - see drive-prd.md
 
 app = Flask(__name__)
@@ -246,7 +247,7 @@ def _sample_sysstats_once():
     tested directly without threads/sleep - same reasoning as
     oxts-nav's gnss_mode.py's _watchdog_tick."""
     global _latest_sysstats
-    snapshot = sysstats_snapshot()
+    snapshot = sysstats_snapshot(BSSID_NAMES)
     with _sysstats_lock:
         _latest_sysstats = snapshot
 

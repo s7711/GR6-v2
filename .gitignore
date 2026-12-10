@@ -58,6 +58,10 @@ network/data/
 # see recorder/recorder-prd.md
 recorder/data/
 
+# Viewer's log-summary cache - log filenames and times of this robot's
+# real runs, see viewer/viewer-prd.md
+viewer/data/
+
 # Compiled firmware artifacts — a build output, not source; the .ino is
 # the source of truth, see drive-prd.md
 drive/firmware/arduino/*.hex

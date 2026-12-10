@@ -187,7 +187,15 @@ def turn_stats(points):
     return {"net_deg": net, "left": left, "right": right}
 
 
-def turn_steps(from_heading_deg, to_heading_deg, want_sign, tolerance_deg=8.0):
+# Turn-in-place tolerance (Ben, 2026-12-10, was 8 deg): near the end of a
+# turn the proportional control creeps at ~0.03 m/s per wheel when the
+# tolerance is that tight, which stalls on gravel and trips the Pico's
+# stall cutoff; path following copes with a larger initial heading error.
+# Also the vision capture grid's (vision/capture_grid.py uses turn_steps).
+TURN_TOLERANCE_DEG = 20.0
+
+
+def turn_steps(from_heading_deg, to_heading_deg, want_sign, tolerance_deg=None):
     """turn_to_heading steps taking the robot from one heading to another,
     turning in the direction `want_sign` (+1 right, -1 left, 0 don't care).
 
@@ -200,6 +208,8 @@ def turn_steps(from_heading_deg, to_heading_deg, want_sign, tolerance_deg=8.0):
     intended left/right alternation is silently whatever the controller
     felt like, which for the xNAV650 is the thing being avoided.)
     """
+    if tolerance_deg is None:
+        tolerance_deg = TURN_TOLERANCE_DEG
     delta = (to_heading_deg - from_heading_deg + 180.0) % 360.0 - 180.0
     if want_sign == 0 or delta == 0 or (delta > 0) == (want_sign > 0):
         return [{"type": "turn_to_heading", "heading_deg": round(to_heading_deg, 1),
@@ -270,7 +280,7 @@ def _longest_run(mask):
 
 def build_job(box_points, face_bearing_deg, panel_lat, panel_lon, markers=None,
               hpr_cb=(0.0, 0.0, 0.0), dxc_b=DEFAULT_DXC_B, camera=None,
-              turn_tolerance_deg=8.0, robot_lat=None, robot_lon=None, robot_heading_deg=None,
+              turn_tolerance_deg=None, robot_lat=None, robot_lon=None, robot_heading_deg=None,
               fan=None):
     """Turn the fan into (leg_paths, job_steps, info).
 

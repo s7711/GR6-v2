@@ -136,6 +136,12 @@ requirement to bind a privileged port.
   aruco's Map page already used to read oxts-nav's `/ws/nav` directly),
   deliberately not a `fetch`+CORS mechanism, to avoid adding a second
   cross-port pattern for one feature.
+  - **Wifi badge access point ("Wifi(K)")** (added 2026-12-10, to see
+    roaming between access points): the first letter of the associated
+    AP's name from `config.yaml`'s `network.bssid_names`, "?" if its
+    BSSID isn't listed, nothing if not associated; the full name (or raw
+    BSSID) in the tooltip. Read by `sysstats.read_wifi_ap` with
+    `iw dev <dev> link` on the same interface the signal comes from.
   - **Brown-out badge ("Vs")**: colour-only (red <20s since last event,
     amber <60s, green otherwise), age tracked in `sysstats.py` itself
     since `vcgencmd`'s own "happened since boot" bit is sticky forever

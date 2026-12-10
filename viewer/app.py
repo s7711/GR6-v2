@@ -15,7 +15,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
-from shared.logs import log_summaries  # noqa: E402
+from shared.logs import log_summaries, use_persistent_cache  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 PAGES_DIR = Path(__file__).resolve().parent / "templates" / "pages"
@@ -36,6 +36,10 @@ _EXCLUDED_DIRS = {"shared", "venv", "viewer"}
 # justify it yet.
 MAP_SOURCE = "wheelspeed"
 MAP_PSEUDO_FILENAME = "map"
+
+# Log summaries survive restarts - a cold listing of every service's logs
+# took longer than the page's fetch timeout (2026-12-10)
+use_persistent_cache(Path(__file__).resolve().parent / "data" / "log_summary_cache.json")
 
 app = Flask(__name__)
 use_shared_templates(app)

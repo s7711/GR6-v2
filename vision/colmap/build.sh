@@ -4,10 +4,12 @@
 # apart they are, and writes a map folder the viewer can show.
 # Runs on the robot or a build machine (see vision/SETUP.md).
 #
-# Usage: build.sh <tracks_map> <data> [sift|xfeat|xfeatN]
-#   sift      prepare.py, COLMAP SIFT, matching, mapper.
-#             Workspace data/colmap/<data>; needed first by every xfeat build
-#             (keyframe images, pairs, and the database's image numbering).
+# Usage: build.sh <tracks_map> <data> [prep|sift|xfeat|xfeatN]
+#   prep      prepare.py and COLMAP's feature extractor only: keyframe images,
+#             pairs and the database's image numbering in data/colmap/<data>,
+#             which every xfeat build needs first. No matching, no map. The
+#             usual first step since 2026-12-10 (Ben: XFeat from now on, not SIFT).
+#   sift      the same, then SIFT matching, mapper and map - the SIFT map itself.
 #   xfeat     XFeat features and matches (xfeat_import.py), top_k 4096.
 #   xfeatN    the same with top_k N, e.g. xfeat1024. Workspace data/colmap/<data>_<det>.
 # Environment:
@@ -28,7 +30,7 @@
 # Log: data/logs/<map>.log, ending "=== ... DONE exit <status>".
 set -o pipefail
 SRC=$1; DATA=$2; DET=${3:-sift}
-[ -z "$SRC" ] || [ -z "$DATA" ] && { sed -n 2,28p "$0"; exit 2; }
+[ -z "$SRC" ] || [ -z "$DATA" ] && { sed -n 2,30p "$0"; exit 2; }
 cd "$(dirname "$0")"
 TH=${THREADS:-3}
 MAPPER=${MAPPER:-colmap}
@@ -42,6 +44,7 @@ export QT_QPA_PLATFORM=offscreen
 
 case "$DET" in
   sift) KIND=sift ;;
+  prep) KIND=prep ;;
   xfeat) KIND=xfeat; TOPK=4096 ;;
   xfeat[0-9]*) KIND=xfeat; TOPK=${DET#xfeat} ;;
   *) echo "unknown detector $DET"; exit 2 ;;
@@ -67,7 +70,7 @@ LOG=../data/logs/$MAP.log
 mkdir -p ../data/logs
 {
 echo "=== $(date -Is) $MAP on $(hostname): COLMAP $VER, $TH threads"
-if [ $KIND = sift ]; then
+if [ $KIND = sift ] || [ $KIND = prep ]; then
   echo "=== $(date -Is) prepare" &&
   $P prepare.py "$SRC" "$WS" &&
   echo "=== $(date -Is) SIFT features" &&
@@ -76,6 +79,7 @@ if [ $KIND = sift ]; then
      --ImageReader.camera_model FULL_OPENCV --ImageReader.single_camera 1 \
      --ImageReader.camera_params "$(cat "$WS/camera.txt")" \
      --SiftExtraction.use_gpu 0 --SiftExtraction.num_threads $TH --SiftExtraction.max_num_features ${MAX_FEATURES:-4096} &&
+  if [ $KIND = prep ]; then echo "=== $(date -Is) DONE exit 0 (prep: workspace ready for xfeat builds)"; exit 0; fi &&
   echo "=== $(date -Is) matching the listed pairs" &&
   $C matches_importer --database_path "$WS/database.db" --match_list_path "$WS/pairs.txt" --match_type pairs \
      --SiftMatching.use_gpu 0 --SiftMatching.num_threads $TH

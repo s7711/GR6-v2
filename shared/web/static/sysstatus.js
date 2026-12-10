@@ -56,7 +56,12 @@
     // visible reminder so it's never silently left on, per Ben's own
     // worry 2026-09-08 about "forgetting" a device is dedicated to
     // scanning instead of its normal job.
-    wifi.textContent = msg.wifi_scanning ? "Wifi+" : "Wifi";
+    // "(K)": first letter of the access point's name from config.yaml's
+    // network.bssid_names, "?" if its BSSID isn't listed (Ben,
+    // 2026-12-10, to see roaming); full name in the tooltip.
+    const ap = msg.wifi_ap;
+    wifi.textContent = (msg.wifi_scanning ? "Wifi+" : "Wifi") + (ap ? `(${ap.letter})` : "");
+    wifi.title = ap ? `Wifi signal - ${ap.name}` : "Wifi signal";
     if (msg.wifi_percent === null) {
       wifi.className = "badge text-bg-secondary";
     } else {

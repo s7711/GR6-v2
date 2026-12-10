@@ -6,9 +6,10 @@ in the way, instead of lining the robot up by hand. Same lead-in as
 boresight's (aruco/boresight/drive.py), as a button on the navigate,
 jobs and missions pages.
 
-Distance limits, so it can't be sent off from indoors by mistake: up to
-CONFIRM_M it just goes (navigate's own entry limit is 1 m); up to MAX_M
-the page asks first; beyond MAX_M it's refused. Turns go the short way -
+Up to CONFIRM_M it just goes (navigate's own entry limit is 1 m); further
+than that the page asks first, so it can't be sent off from indoors by
+mistake. (There was also a 3 m hard limit; Ben, 2026-12-10: the warning
+box is enough, and the limit stopped real tests.) Turns go the short way -
 a one-off move, so the xNAV's preference for balanced turns doesn't
 apply.
 """
@@ -19,7 +20,6 @@ import geometry
 PATH_NAME = "Go to start"
 JOB_NAME = "Go to start"
 CONFIRM_M = 1.0
-MAX_M = 3.0
 MIN_DRIVE_M = 0.2           # closer than this, only turn
 SPEED_MPS = 0.2
 CLEARANCE_M = 0.5
@@ -56,9 +56,6 @@ def plan(robot, points, confirmed=False):
     dist = math.hypot(n, e)
     bearing = math.degrees(math.atan2(e, n)) % 360
     out = {"distance_m": round(dist, 2), "bearing_deg": round(bearing, 1)}
-    if dist > MAX_M:
-        return {**out, "ok": False,
-                "reason": f"the start is {dist:.1f} m away - more than {MAX_M:.0f} m, so drive nearer first"}
     if dist > CONFIRM_M and not confirmed:
         return {**out, "ok": False, "needs_confirm": True,
                 "reason": f"the start is {dist:.1f} m away, bearing {bearing:.0f}°"}

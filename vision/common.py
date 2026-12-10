@@ -25,8 +25,22 @@ DATASETS = {
     "grid1": {"recordings": ["261206_101653"], "note": "Vision grid stables, 0.3 m/s, 2026-12-06 (gloomy)"},
     "fig8": {"recordings": ["261206_100947"], "note": "figure-8s before grid1, 2026-12-06"},
     "grid2": {"recordings": ["261206_111552", "261206_120314"], "note": "Vision grid stables again, slower, 2026-12-06 (after grid1)"},
+    "grid3": {"recordings": ["261210_124252", "261210_124739", "261210_132437", "261210_132842", "261210_133115",
+                             "261210_135255", "261210_135633", "261210_140054", "261210_140144"],
+              "note": "Vision grid Stables large map boundary (72 m2, 45 deg, 0.75 m, 0.2 m/s), 2026-12-10; sun then cloud, "
+                      "several stops (end-of-turn stalls, a hose, a stone, one GNSS hold)"},
+    "grid4": {"recordings": ["261210_143328", "261210_145207", "261210_145250", "261210_150244", "261210_150332",
+                             "261210_151135", "261210_151524", "261210_151708", "261210_152543"],
+              "note": "Vision grid Stables large map boundary again (20 deg turns), 2026-12-10 after grid3; getting dark "
+                      "(exposures to ~30 ms), stalls at starts on gravel (mostly right wheel), legs 0-105 of 106"},
 }
 MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears
+# Rotation blur (Ben, 2026-12-10: dim light, ~28 ms exposures, about half the
+# frames visibly smeared): |INS angular rate| x exposure x focal length, in
+# pixels at 640x480. Catches pitch/roll from bumps, which MAX_WZ (yaw only)
+# doesn't. Used for choosing mapping keyframes (tracks.py), not localisation.
+MAX_BLUR_PX = 2.0
+BLUR_F_PX = 633.0     # calibration fx at 640x480
 R_EARTH = 6378137.0
 
 cfg_hpr_cb = (1.12, 2.86, 0.04)
@@ -61,10 +75,18 @@ def map_lens(z):
     return load_cal(0.5)
 
 
-def load_rows(rec_dir=RECORDINGS, names=None):
+def blur_px(r):
+    """Estimated rotation blur of a frame, pixels at 640x480 (see MAX_BLUR_PX)."""
+    n = r["nav"]
+    w = math.radians(math.sqrt(n.get("Wx", 0.0) ** 2 + n.get("Wy", 0.0) ** 2 + n.get("Wz", 0.0) ** 2))
+    return w * r.get("exposure_us", 0) * 1e-6 * BLUR_F_PX
+
+
+def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None):
     """Frames with nav and |Wz| <= MAX_WZ. NED origin = first frame of ALL
     recordings, so maps and replays share it. `names`: optional set of
-    recording names to keep (origin still from all)."""
+    recording names to keep (origin still from all). `max_blur_px`: also
+    drop frames whose blur_px() is above it (mapping uses MAX_BLUR_PX)."""
     rows = []
     for d in sorted(Path(rec_dir).iterdir()):
         f = d / "frames.jsonl"
@@ -83,6 +105,8 @@ def load_rows(rec_dir=RECORDINGS, names=None):
             rows.append(r)
     lat0, lon0 = rows[0]["nav"]["Lat"], rows[0]["nav"]["Lon"]
     rows = [r for r in rows if abs(r["nav"].get("Wz", 0.0)) <= MAX_WZ and (names is None or r["rec"] in names)]
+    if max_blur_px is not None:
+        rows = [r for r in rows if blur_px(r) <= max_blur_px]
     for r in rows:
         n = r["nav"]
         C_nb = coords.hpr_to_dcm(n["Heading"], n["Pitch"], n["Roll"])

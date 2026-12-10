@@ -44,6 +44,7 @@ import time
 
 import nm
 
+_IW_TIMEOUT_S = 12    # iw's own limit, inside sudo - see scan_device
 _SCAN_TIMEOUT_S = 15  # generous — a real scan took ~3.7s in testing, this is just a safety net
 _IDLE_POLL_S = 2.0  # how often to check whether a device has been set to Scanner mode
 
@@ -92,8 +93,12 @@ def _parse_scan(output: str, ssid_filter: list[str]) -> dict[str, int]:
 
 
 def scan_device(device: str, ssid_filter: list[str]) -> dict[str, int]:
+    # `timeout` under sudo, so it's iw itself that gets killed: subprocess's
+    # own timeout only kills sudo, and an orphaned iw once spun a core at
+    # 100% in the kernel for hours (2026-12-09). TERM at IW_TIMEOUT_S, KILL
+    # 2 s later; subprocess's timeout stays as the last resort.
     result = subprocess.run(
-        ["sudo", "iw", "dev", device, "scan"],
+        ["sudo", "timeout", "-k", "2", str(_IW_TIMEOUT_S), "iw", "dev", device, "scan"],
         capture_output=True, text=True, timeout=_SCAN_TIMEOUT_S,
     )
     if result.returncode != 0:

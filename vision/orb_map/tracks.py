@@ -144,7 +144,7 @@ def main():
     names = recordings_for_job(a.job) if a.job else None
     if a.data:
         names = set(bench.DATASETS[a.data]["recordings"]) & (names if names is not None else set(bench.DATASETS[a.data]["recordings"]))
-    rows = bench.load_rows(names=names)
+    rows = bench.load_rows(names=names, max_blur_px=bench.MAX_BLUR_PX)
     if a.before:
         rows = [r for r in rows if r["rec"] < a.before]
     if a.after:

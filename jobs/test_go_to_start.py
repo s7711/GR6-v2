@@ -60,11 +60,12 @@ class TestPlan(unittest.TestCase):
         self.assertTrue(r["needs_confirm"])
         self.assertTrue(g.plan(robot(), path_from(2.0, 0.0, 0.0), confirmed=True)["ok"])
 
-    def test_over_3m_refused_even_confirmed(self):
-        r = g.plan(robot(), path_from(3.5, 0.0, 0.0), confirmed=True)
+    def test_far_start_needs_confirm_then_goes(self):
+        # no hard distance limit any more (Ben, 2026-12-10) - only the confirmation
+        r = g.plan(robot(), path_from(12.0, 0.0, 0.0))
         self.assertFalse(r["ok"])
-        self.assertNotIn("needs_confirm", r)
-        self.assertIn("3 m", r["reason"])
+        self.assertTrue(r["needs_confirm"])
+        self.assertTrue(g.plan(robot(), path_from(12.0, 0.0, 0.0), confirmed=True)["ok"])
 
     def test_dense_path_start_doesnt_set_heading(self):
         pts = path_from(0.5, 0.0, 90.0)

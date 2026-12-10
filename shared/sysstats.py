@@ -88,6 +88,49 @@ def read_wifi_percent() -> float | None:
     return None
 
 
+def _first_wireless_interface() -> str | None:
+    """The interface read_wifi_percent() reports on - the first one in
+    /proc/net/wireless (see its TODO) - so the access point shown beside
+    the signal is always for the same device."""
+    try:
+        lines = _WIRELESS_PROC.read_text().splitlines()[2:]
+    except FileNotFoundError:
+        return None
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 3:
+            return parts[0].rstrip(":")
+    return None
+
+
+def read_wifi_ap(bssid_names: dict[str, str]) -> dict | None:
+    """Which access point the wifi client is associated to (Ben,
+    2026-12-10: the header's "Wifi(K)" badge, to see roaming between
+    APs). {"name": ..., "letter": ...}: name is config.yaml's
+    network.bssid_names entry for the BSSID, letter its first character;
+    an unlisted BSSID gives name = the raw BSSID and letter "?". None if
+    there's no wifi client or it isn't associated. Same `iw dev <dev>
+    link` the network app reads its BSSID from (network/nm.py's
+    _wifi_link_stats) - no sudo needed, answers at once."""
+    device = _first_wireless_interface()
+    if device is None:
+        return None
+    try:
+        out = subprocess.run(["iw", "dev", device, "link"], capture_output=True, text=True, timeout=2).stdout
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("Connected to "):
+            # e.g. "Connected to aa:bb:cc:00:00:01 (on wlan1)"
+            bssid = line.split()[2].lower()
+            names = {k.lower(): v for k, v in bssid_names.items()}
+            if bssid in names and names[bssid]:
+                return {"name": names[bssid], "letter": names[bssid][0]}
+            return {"name": bssid, "letter": "?"}
+    return None
+
+
 def read_temp() -> dict:
     """{"temp_c": ..., "throttled": ...} — temp_c from `vcgencmd
     measure_temp`; throttled is vcgencmd's own bit 2 (0x4, "currently
@@ -146,10 +189,11 @@ def read_wifi_scanning() -> bool:
         return False
 
 
-def snapshot() -> dict:
+def snapshot(bssid_names: dict[str, str] | None = None) -> dict:
     return {
         "brownout": read_brownout(),
         "wifi_percent": read_wifi_percent(),
+        "wifi_ap": read_wifi_ap(bssid_names or {}),
         "wifi_scanning": read_wifi_scanning(),
         "cpu_percent": read_cpu_percent(),
         "temp": read_temp(),

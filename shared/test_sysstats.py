@@ -103,6 +103,40 @@ class TestWifiPercent(unittest.TestCase):
             self.assertAlmostEqual(sysstats.read_wifi_percent(), 60.0)
 
 
+class TestWifiAp(unittest.TestCase):
+    NAMES = {"AA:BB:CC:00:00:01": "Kitchen"}   # made-up BSSID; config may use either case
+
+    def _wireless(self, device="wlan1"):
+        fake_path = unittest.mock.MagicMock()
+        fake_path.read_text.return_value = (
+            "Inter-| sta-|   Quality        |\n"
+            " face | tus | link level noise |\n"
+            f"{device}: 0000   42.  -60.  -256\n"
+        )
+        return patch.object(sysstats, "_WIRELESS_PROC", fake_path)
+
+    def test_listed_bssid_gives_first_letter_and_asks_the_same_device(self):
+        with self._wireless("wlan1"), patch.object(subprocess, "run", return_value=_completed(
+                "Connected to aa:bb:cc:00:00:01 (on wlan1)\n\tSSID: x\n")) as run:
+            self.assertEqual(sysstats.read_wifi_ap(self.NAMES), {"name": "Kitchen", "letter": "K"})
+        self.assertEqual(run.call_args[0][0], ["iw", "dev", "wlan1", "link"])
+
+    def test_unlisted_bssid_gives_question_mark(self):
+        with self._wireless(), patch.object(subprocess, "run", return_value=_completed(
+                "Connected to aa:bb:cc:00:00:02 (on wlan1)\n")):
+            self.assertEqual(sysstats.read_wifi_ap(self.NAMES), {"name": "aa:bb:cc:00:00:02", "letter": "?"})
+
+    def test_not_associated(self):
+        with self._wireless(), patch.object(subprocess, "run", return_value=_completed("Not connected.\n")):
+            self.assertIsNone(sysstats.read_wifi_ap(self.NAMES))
+
+    def test_no_wireless_interface(self):
+        fake_path = unittest.mock.MagicMock()
+        fake_path.read_text.side_effect = FileNotFoundError
+        with patch.object(sysstats, "_WIRELESS_PROC", fake_path):
+            self.assertIsNone(sysstats.read_wifi_ap(self.NAMES))
+
+
 class TestTemp(unittest.TestCase):
     def test_reads_temp_and_not_throttled(self):
         def fake_run(cmd, **kwargs):
