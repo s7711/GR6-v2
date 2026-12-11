@@ -43,7 +43,7 @@ class RecorderTestCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = {k: getattr(app, k) for k in (
             "RECORDINGS_DIR", "nav_client", "drive_client", "navigate_client", "nav_buffer", "trigger",
-            "frame_writer")}
+            "frame_writer", "_camera_settings")}
         app.RECORDINGS_DIR = Path(self.tmp.name) / "recordings"
         app.nav_client = FakeFeed(nav_payload(time.monotonic()))
         app.drive_client = FakeFeed({})
@@ -51,6 +51,7 @@ class RecorderTestCase(unittest.TestCase):
         app.nav_buffer = NavBuffer(status_fields=app.FRAME_STATUS_FIELDS)
         app.trigger = RecordingTrigger(linger_s=10.0)
         app.frame_writer = recording.FrameWriter()  # not started: writes synchronously
+        app._camera_settings = lambda: {"fps": 5, "exposure_value": 0.0, "ae_exposure_mode": "Short"}  # never ask the live camera
         app._current = None
         app._manual = False
         app._guard_tripped = False
@@ -83,6 +84,12 @@ class TestStartStop(RecorderTestCase):
         self.assertEqual(meta["started_by"], "navigate")
         self.assertIsNone(meta["end_wall"])
         self.assertIsNotNone(meta["start_gps_s"])
+
+    def test_meta_keeps_the_running_cameras_exposure_settings(self):
+        app.navigate_client.payload = {"state": "running", "path_name": "P"}
+        app._tick()
+        settings = recording.read_meta(self.only_recording())["camera"]["settings"]
+        self.assertEqual(settings, {"fps": 5, "exposure_value": 0.0, "ae_exposure_mode": "Short"})
 
     def test_recording_ends_after_linger_with_counts_in_meta(self):
         app.trigger = RecordingTrigger(linger_s=0.0)

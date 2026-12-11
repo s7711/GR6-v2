@@ -33,6 +33,18 @@ DATASETS = {
                              "261210_151135", "261210_151524", "261210_151708", "261210_152543"],
               "note": "Vision grid Stables large map boundary again (20 deg turns), 2026-12-10 after grid3; getting dark "
                       "(exposures to ~30 ms), stalls at starts on gravel (mostly right wheel), legs 0-105 of 106"},
+    "grid5": {"recordings": ["261211_114439", "261211_115605", "261211_115659", "261211_121047", "261211_121312",
+                             "261211_122049"],
+              "note": "Vision grid Stables large map boundary re-planned (60 deg, 1 m, 0.3 m/s, 61 legs - new lines and "
+                      "two new directions vs grid3/4), 2026-12-11 bright sun, new speed-loop gains (Kf 1.8, Ki 1.5); "
+                      "EV +0.7 Normal still; stops: a wheel spinning in a rut, a leg entry after a 324 deg turn drifted "
+                      "0.5 m, a stone (stall cutoff), a rut again (Ben raked, resumed at step 135); some cars moved"},
+    "grid6": {"recordings": ["261211_131259", "261211_133603", "261211_133625"],
+              "note": "grid5's plan again with the new camera settings (EV 0, Short, analogue gain fixed at 4: "
+                      "exposures ~2-3 ms in sun vs ~10 ms), 2026-12-11 afternoon, firmware 261211#2 (breakaway boost); "
+                      "xNAV reset before it after it went wrong at ~12:50 and Ben says it wasn't happy again during "
+                      "this run - check the INS accuracy before trusting any of it; stall cutoff twice at step 101 "
+                      "(left wheel), resumed, finished"},
 }
 MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears
 # Rotation blur (Ben, 2026-12-10: dim light, ~28 ms exposures, about half the
@@ -234,6 +246,44 @@ def map_dir(name):
     """A map folder from a name (under MAPS) or a path."""
     p = Path(name)
     return p if p.is_absolute() or len(p.parts) > 1 else MAPS / p
+
+
+# Camera auto-exposure before recordings saved it (recorder, 2026-12-11):
+# unchanged since the camera service started in 2026-07.
+CAMERA_SETTINGS_BEFORE_RECORDED = {"exposure_value": 0.7, "ae_exposure_mode": "Normal", "analogue_gain": None}
+
+
+def recording_camera(rec):
+    """A recording's camera auto-exposure settings (from meta.json, or the
+    old fixed ones if it predates them being saved) and its frames'
+    exposure (ms) and analogue gain: median and 5th-95th percentile."""
+    folder = RECORDINGS / rec
+    try:
+        meta = json.loads((folder / "meta.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    settings = (meta.get("camera") or {}).get("settings")
+    out = {"recording": rec, "settings_recorded": settings is not None,
+           **{k: v for k, v in (settings or CAMERA_SETTINGS_BEFORE_RECORDED).items() if k != "fps"}}
+    exp, gain = [], []
+    try:
+        with open(folder / "frames.jsonl") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue          # torn last line of a recording still being written
+                if r.get("exposure_us"):
+                    exp.append(r["exposure_us"] / 1000)
+                if r.get("gain"):
+                    gain.append(r["gain"])
+    except OSError:
+        pass
+    out["frames"] = len(exp)
+    for name, v in (("exposure_ms", exp), ("gain", gain)):
+        if v:
+            out[name] = [round(float(x), 2) for x in np.percentile(v, [50, 5, 95])]
+    return out
 
 
 def read_info(d):

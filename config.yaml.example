@@ -73,6 +73,9 @@ services:
     port: 8003
     web_ui: true
     camera_fps: 5  # Resolution is fixed (1280x960), not configurable — see camera-prd.md
+    exposure_value: 0.0         # optional, auto-exposure target in EV stops (libcamera ExposureValue); default 0.7 (GR6-v1's value)
+    ae_exposure_mode: Short     # optional, Normal / Short / Long (libcamera AeExposureMode); default Normal. Outdoors the AE keeps to 10 ms multiples (mains flicker) so this alone may change nothing
+    analogue_gain: 4.0          # optional, fixes the gain so auto-exposure sets only the exposure time (outdoors 10 ms at gain 1 -> ~2.6 ms at gain 4); leave out for automatic gain
     camera_shm_name: gr6-camera-frame
     stream_width: 640           # browser video (camera.mjpg/aruco.mjpg) is scaled to this width - 1280x960 frames are still what detection/calibration use, see shared/stream_jpeg.py
     stream_jpeg_quality: 50     # browser video JPEG quality - ~40KB/frame at 640 wide vs ~190KB full-size at the old default (75); less wifi airtime near the GNSS antennas (2026-10-02)
@@ -98,10 +101,10 @@ services:
     counts_per_metre: 261            # 260901: calibrated against xNAV GNSS arc length - 269 from a figure-8 test, then adjusted down 2.8% after wheelspeed-only (GNSS off) straight-line runs read consistently short; confirmed to under 1% across several further runs — the wheelspeed-GAD sender depends on this being right
     wheel_base_m: 0.42               # distance between the two wheels' contact points, from GR6-v1 — lives here (not under navigate:) alongside counts_per_metre, the other physical-drivetrain constant; navigate reads it from here rather than keeping its own copy
     human_control_hold_ms: 500       # how long a manual jog command locks out automatic callers (navigate/jobs) — see drive-prd.md
-    expected_firmware_version: "260901#1.GR6"
+    expected_firmware_version: "261211#2.GR6"
     drive_feed_socket: /tmp/gr6-drive-feed.sock  # Unix domain socket — see "Feed naming" in drive-prd.md
     drive_feed_hz: 20
-    tuning: {}                        # optional, e.g. {Kp: [1.0, 1.0], Ki: [3.0, 3.0]} — pushed to the microcontroller each time drive starts
+    tuning: {}                        # optional, e.g. {Kf: [1.8, 1.8], Ki: [1.5, 1.5]} (GR6's, 2026-12-11) — pushed to the microcontroller each time drive starts
     log_rotate_s: 3600  # continuous, hour-aligned logging (2026-09-08, was self-triggered "only while moving") — see app.py's _log_loop
     log_retention_days: 2              # continuous debug logs (drive/data/logs/) — same convention/value as navigate/jobs/missions/waterbutt, see viewer-prd.md
     battery_low_voltage_v: 12.9          # header battery badge (shared/web/static/sysstatus.js) goes red below this, green at/above

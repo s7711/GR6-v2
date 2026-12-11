@@ -31,7 +31,7 @@ from machine import ADC, PWM, Pin, time_pulse_us
 
 import gr6_pins as pins
 
-VERSION = "261210#1.GR6"
+VERSION = "261211#2.GR6"
 
 # ---- Power latch: first thing we do, full stop ----
 pwr_en = Pin(pins.PWR_12V_EN, Pin.OUT)
@@ -441,6 +441,59 @@ def stall_check(applied_lm, applied_rm):
     return True
 
 
+# ---- Breakaway boost (added 2026-12-11) ----
+# On 2026-12-11 a stone stopped the right wheel mid-turn: the speed loop
+# raised its PWM only by the integrator, ~40/s at a 0.1 m/s command
+# (Ki 1.5), so it reached 120 of 250 before the 1.5 s cutoff gave up -
+# the wheel wasn't hard to turn by hand. How fast the integrator winds up
+# scales with the commanded speed and with Ki, so neither the cutoff
+# window nor Ki is the right lever (Ben: "(3) feels like going back to a
+# problem we have solved"). Instead, a separate term: once a wheel is
+# commanded but its encoder hasn't moved STALL_MIN_COUNTS for
+# BOOST_DELAY_MS, add BOOST_STEP more PWM per tick in the commanded
+# direction, so it reaches full power (MotorMax) about BOOST_RAMP_MS later
+# - before STALL_CUTOFF_MS decides it's a real jam. Once the wheel moves
+# the boost halves each tick rather than dropping at once, so a wheel that
+# has just broken free isn't immediately dropped back onto the stone.
+# Zero when the command is zero or changes direction. Reported as
+# "BO <left> <right>" with MO. The DRV8871s' ~2 A current limit makes
+# full power against a jam safe for the 1.5 s the cutoff allows.
+BOOST_DELAY_MS = 300
+BOOST_RAMP_MS = 1000
+BOOST_DELAY_TICKS = BOOST_DELAY_MS // CTRL_LOOP_STEP_MS
+BOOST_STEP = int(MotorMax * CTRL_LOOP_STEP_MS / BOOST_RAMP_MS)   # 25 per 100 ms tick
+
+LM_boost, RM_boost = 0, 0
+LM_boost_ticks, RM_boost_ticks = 0, 0
+LM_boost_anchor, RM_boost_anchor = 0, 0
+
+
+def _boost(setvel, position, anchor, ticks, boost):
+    """One control tick of one side's breakaway boost -> (boost, ticks, anchor).
+    boost carries the sign of the command."""
+    if setvel == 0 or (boost != 0 and (boost > 0) != (setvel > 0)):
+        return 0, 0, position
+    if abs(position - anchor) >= STALL_MIN_COUNTS:
+        return int(boost / 2), 0, position                 # moving: let go gradually
+    ticks += 1
+    if ticks > BOOST_DELAY_TICKS:
+        step = BOOST_STEP if setvel > 0 else -BOOST_STEP
+        boost = int(clamp(boost + step, -MotorMax, MotorMax))
+    return boost, ticks, anchor
+
+
+def boost_step():
+    global LM_boost, RM_boost, LM_boost_ticks, RM_boost_ticks, LM_boost_anchor, RM_boost_anchor
+    LM_boost, LM_boost_ticks, LM_boost_anchor = _boost(LM_setvel, LM_position, LM_boost_anchor, LM_boost_ticks, LM_boost)
+    RM_boost, RM_boost_ticks, RM_boost_anchor = _boost(RM_setvel, RM_position, RM_boost_anchor, RM_boost_ticks, RM_boost)
+
+
+def boost_reset():
+    global LM_boost, RM_boost, LM_boost_ticks, RM_boost_ticks, LM_boost_anchor, RM_boost_anchor
+    LM_boost, RM_boost, LM_boost_ticks, RM_boost_ticks = 0, 0, 0, 0
+    LM_boost_anchor, RM_boost_anchor = LM_position, RM_position
+
+
 def stall_clear():
     global LM_stall_ticks, RM_stall_ticks, LM_stall_anchor, RM_stall_anchor
     global LM_stall_fault, RM_stall_fault
@@ -448,6 +501,7 @@ def stall_clear():
     LM_stall_ticks, RM_stall_ticks = 0, 0
     LM_stall_anchor, RM_stall_anchor = LM_position, RM_position
     LM_stall_fault, RM_stall_fault = 0, 0
+    boost_reset()       # every stop comes through here: a boost left from before must not kick the next start
     if was_set:
         send_int("SF", 0, 0)
 
@@ -462,6 +516,7 @@ def motors_off():
     integralLM, integralRM = 0.0, 0.0
     outLM, outRM = 0, 0
     ctrlEnabled = 0
+    boost_reset()
     lm_set_motor_speed(0)
     rm_set_motor_speed(0)
 
@@ -608,10 +663,12 @@ def control_step():
     prev_errLM = errLM
     prev_errRM = errRM
 
-    outLMf = LM_Kf * LM_setvel + LM_Kp * errLM + LM_Ki * integralLM + LM_Kd * filtLM_dErr
-    outRMf = RM_Kf * RM_setvel + RM_Kp * errRM + RM_Ki * integralRM + RM_Kd * filtRM_dErr
-    outLM = int(outLMf)
-    outRM = int(outRMf)
+    if ctrlEnabled > 0:
+        boost_step()
+    outLMf = LM_Kf * LM_setvel + LM_Kp * errLM + LM_Ki * integralLM + LM_Kd * filtLM_dErr + LM_boost
+    outRMf = RM_Kf * RM_setvel + RM_Kp * errRM + RM_Ki * integralRM + RM_Kd * filtRM_dErr + RM_boost
+    outLM = int(clamp(outLMf, -MotorMax, MotorMax))
+    outRM = int(clamp(outRMf, -MotorMax, MotorMax))
 
     if ctrlEnabled > 0:
         # ctrlEnabled ramps 1->4 at start to avoid glitches
@@ -647,6 +704,7 @@ def send_telemetry():
         send_float("ED", filtLM_dErr, filtRM_dErr)
     elif whichUpdate == 7:
         send_int("MO", outLM, outRM)
+        send_int("BO", LM_boost, RM_boost)
     elif whichUpdate == 8:
         print("WP %d" % wp_state)
     elif whichUpdate == 9:

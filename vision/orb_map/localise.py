@@ -8,7 +8,7 @@ neighbour on cosine, as the map was built. Times each stage per frame
 (features, matching, pose) - run it on the robot's Pi for real figures.
 
 Usage: localise.py <map> [--data NAME | --rec NAME | --after/--before NAME | --job JOB] [--max-sigma M]
-                   [--every N] [--top-k K] [--threads T]
+                   [--every N] [--top-k K] [--threads T] [--onnx MODEL]
   <map>: map folder; writes replay_<label>.json/.png there and adds the
     result to its info.json.
 """
@@ -18,6 +18,7 @@ import time
 
 import cv2
 import numpy as np
+from scipy.spatial import cKDTree
 
 import sys
 from pathlib import Path
@@ -36,17 +37,23 @@ XFEAT = Path.home() / "xfeat"
 
 class XFeatFrames:
     """XFeat on a frame and mutual-nearest matching to landmark descriptors."""
-    def __init__(self, top_k, threads):
+    def __init__(self, top_k, threads, onnx=None):
         import torch
         torch.set_num_threads(threads)
         sys.path.insert(0, str(XFEAT))
         from modules.xfeat import XFeat
-        self.torch, self.xf, self.top_k = torch, XFeat(top_k=top_k), top_k
+        self.onnx = None
+        if onnx:
+            from xfeat_onnx import XFeatOnnx
+            self.onnx = XFeatOnnx(onnx, top_k, threads)
+        self.torch, self.xf, self.top_k = torch, (None if onnx else XFeat(top_k=top_k)), top_k
 
     def features(self, path):
         img = cv2.imread(str(path))
         if img is None:
             return None, None
+        if self.onnx:
+            return self.onnx.detect_and_compute(img)
         with self.torch.inference_mode():
             out = self.xf.detectAndCompute(img, top_k=self.top_k)[0]
         return out["keypoints"].numpy().astype(np.float32), out["descriptors"].numpy().astype(np.float32)
@@ -60,6 +67,31 @@ class XFeatFrames:
         q = np.arange(len(des))
         ok = (i[j] == q) & (S[q, j] >= XFEAT_MIN_COS)
         return list(zip(q[ok].tolist(), j[ok].tolist()))
+
+    @staticmethod
+    def match_gated(kp, des, uv, radius, Dv):
+        """As match(), but each feature is compared only with the landmarks
+        the prior pose projects within that landmark's radius (px) of it;
+        mutual nearest within those pairs. With radii covering the whole
+        image it gives match()'s result."""
+        tree = cKDTree(uv)
+        near = tree.query_ball_point(kp, r=float(radius.max()))
+        n = np.fromiter((len(x) for x in near), int, len(near))
+        if n.sum() == 0:
+            return []
+        q = np.repeat(np.arange(len(kp)), n)
+        j = np.fromiter((i for x in near for i in x), int, n.sum())
+        keep = np.linalg.norm(kp[q] - uv[j], axis=1) <= radius[j]
+        q, j = q[keep], j[keep]
+        s = np.einsum("ij,ij->i", des[q], Dv[j])
+        best_q = np.full(len(kp), -1); best_j = np.full(len(Dv), -1)
+        o = np.lexsort((-s, q)); first = np.r_[True, q[o][1:] != q[o][:-1]]
+        best_q[q[o][first]] = o[first]                 # pair index of each feature's best landmark
+        o = np.lexsort((-s, j)); first = np.r_[True, j[o][1:] != j[o][:-1]]
+        best_j[j[o][first]] = o[first]                 # pair index of each landmark's best feature
+        k = best_q[best_q >= 0]
+        k = k[(best_j[j[k]] == k) & (s[k] >= XFEAT_MIN_COS)]
+        return list(zip(q[k].tolist(), j[k].tolist()))
 
 
 def position_only(X, xn, R_nC, F, rng=np.random.default_rng(0), iters=200, tol_px=RANSAC_PX):
@@ -107,6 +139,12 @@ def main():
     ap.add_argument("--limit", type=int, help="stop after this many frames (timing runs)")
     ap.add_argument("--top-k", type=int, help="XFeat features per frame (default: the map's)")
     ap.add_argument("--threads", type=int, default=4, help="torch threads for XFeat")
+    ap.add_argument("--gate-px", type=float, help="XFeat: compare each feature only with landmarks the INS pose projects within "
+                    "GATE_PX + fx * GATE_POS / depth pixels of it (attitude and position allowance); default: all in view")
+    ap.add_argument("--gate-pos", type=float, default=0.1, help="position uncertainty (m) for --gate-px (default 0.1)")
+    ap.add_argument("--prior-offset", type=float, nargs=3, metavar=("N", "E", "YAW_DEG"), default=(0.0, 0.0, 0.0),
+                    help="offset the INS pose used to pick candidate landmarks (a drifted INS); errors are still against the INS")
+    ap.add_argument("--onnx", type=Path, help="XFeat through ONNX Runtime with this model (xfeat_onnx.py); its name goes into the output label")
     a = ap.parse_args()
     cv2.setNumThreads(1)
 
@@ -133,13 +171,20 @@ def main():
     rows = rows[::a.every][:a.limit]
     if use_xfeat:
         a.top_k = a.top_k or int(m["xfeat_top_k"])
-        xfeat = XFeatFrames(a.top_k, a.threads)
-        print(f"XFeat top_k {a.top_k}, {a.threads} threads")
+        xfeat = XFeatFrames(a.top_k, a.threads, a.onnx)
+        print(f"XFeat top_k {a.top_k}, {a.threads} threads" + (f", ONNX {a.onnx.name}" if a.onnx else ", PyTorch"))
     else:
         orb = bench.orb_for(m)
         scale = bench.orb_scale_of(m)
         print(f"ORB input scale {scale}, FAST threshold {orb.getFastThreshold()}")
         bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+    if a.gate_px is not None and not use_xfeat:
+        sys.exit("--gate-px is for XFeat maps")
+    p_off = np.array([a.prior_offset[0], a.prior_offset[1], 0.0])
+    yaw_off = np.radians(a.prior_offset[2])
+    Rz_off = np.array([[np.cos(yaw_off), -np.sin(yaw_off), 0], [np.sin(yaw_off), np.cos(yaw_off), 0], [0, 0, 1]])
+    if a.gate_px is not None or any(a.prior_offset):
+        print(f"gate {a.gate_px} px + fx x {a.gate_pos} m / depth; prior offset N {p_off[0]:+.2f} E {p_off[1]:+.2f} m, yaw {a.prior_offset[2]:+.1f} deg")
     out, t_all, t_stage = [], [], {"features": [], "matching": [], "pose": []}
     for r in rows:
         t0 = time.perf_counter()
@@ -157,8 +202,8 @@ def main():
         rec = {"rec": r["rec"], "gps_s": r["gps_s"], "ins": r["p_cam"].tolist(), "ok": False}
         if des is None or len(kp) < MIN_INLIERS:
             out.append(rec); continue
-        R_Cn = r["R_nC"].T
-        Xc = (P - r["p_cam"]) @ R_Cn.T
+        R_Cn = (r["R_nC"] if not yaw_off else Rz_off @ r["R_nC"]).T
+        Xc = (P - (r["p_cam"] + p_off)) @ R_Cn.T
         front = (Xc[:, 2] > 0.5) & (np.linalg.norm(Xc, axis=1) < MAX_RANGE_M)
         uv = np.full((len(P), 2), -1e9)
         if front.any():
@@ -168,7 +213,10 @@ def main():
         rec["candidates"] = int(len(idx))
         if len(idx) < MIN_INLIERS:
             out.append(rec); continue
-        if use_xfeat:
+        if use_xfeat and a.gate_px is not None:
+            radius = a.gate_px + K[0, 0] * a.gate_pos / Xc[idx, 2]
+            mm = [(q, idx[j]) for q, j in XFeatFrames.match_gated(kp, des, uv[idx], radius, Dm[idx])]
+        elif use_xfeat:
             mm = [(q, idx[j]) for q, j in XFeatFrames.match(des, Dm[idx])]
         else:
             knn = bf.knnMatch(des, Dm[idx], k=2)
@@ -233,7 +281,10 @@ def main():
             hf = np.hypot(Ef[:, 0], Ef[:, 1])
             print(f"ATTITUDE FROM INS, position only: {len(fx)} frames; horizontal error median {np.median(hf):.3f} m, p90 {np.percentile(hf, 90):.3f} m")
     label = (a.data or a.rec or a.job or "all") + (f"_sigma{a.max_sigma:g}" if a.max_sigma else "") + \
-        (f"_every{a.every}" if a.every > 1 else "") + (f"_first{a.limit}" if a.limit else "")
+        (f"_every{a.every}" if a.every > 1 else "") + (f"_first{a.limit}" if a.limit else "") + \
+        (f"_{a.onnx.stem}" if a.onnx else "") + \
+        (f"_gate{a.gate_px:g}+{a.gate_pos:g}m" if a.gate_px is not None else "") + \
+        ("_prior{:+g},{:+g},{:+g}".format(*a.prior_offset) if any(a.prior_offset) else "")
     stem = d / f"replay_{label}"
     with open(stem.with_suffix(".json"), "w") as f:
         json.dump(out, f)

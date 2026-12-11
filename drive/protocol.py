@@ -34,6 +34,10 @@ _PAIR_FIELDS_RAW = {
     # value seen is the current one. See firmware/pico/main.py's
     # stall_check().
     "SF": ("LM_stall_fault", "RM_stall_fault"),
+    # Breakaway boost: extra PWM a stuck wheel gets on top of the speed
+    # loop's output (included in MO) - firmware 261211+, see main.py's
+    # _boost().
+    "BO": ("LM_boost", "RM_boost"),
 }
 
 

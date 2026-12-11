@@ -41,6 +41,7 @@ from boresight.service import BoresightService  # noqa: E402
 PAGES_DIR = Path(__file__).resolve().parent / "templates" / "pages"
 CAMERA_CAL_FILE = Path(__file__).resolve().parent.parent / "shared" / "camera-cal.yaml"
 STATUS_HZ = 5  # /ws/aruco update rate — independent of camera_fps
+CAMERA_STALE_S = 5.0  # no new frame for this long: reattach (the camera service restarted) - same as recorder/app.py
 
 cfg = load_config()
 service_cfg = cfg["services"]["aruco"]
@@ -83,6 +84,22 @@ def _get_frame_reader(wait=False):
                     logging.warning("[aruco] Waiting for the camera service to be running")
                     logged = True
         time.sleep(2.0)
+
+
+def _drop_frame_reader(stale):
+    """Forgets `stale` so the next _get_frame_reader() attaches afresh.
+    A camera service restart unlinks its segment and creates a new one;
+    a reader still attached to the old one keeps reading its last frame
+    for ever (seen 2026-12-11: the page showed the garden for hours
+    after the robot came indoors)."""
+    global _frame_reader
+    with _frame_reader_lock:
+        if _frame_reader is stale:
+            _frame_reader = None
+    try:
+        stale.close()
+    except (BufferError, ValueError):
+        pass  # an HTTP route is mid-read on it; the mapping goes when that's done
 
 
 nav_client = FeedClient(
@@ -211,6 +228,7 @@ def _detection_loop():
     # next time" - nothing backs up or gets missed as a batch.
     min_period_s = 1.0 / service_cfg["max_detection_hz"]
     last_detection_time = None
+    last_seq, last_new = None, time.monotonic()
     while True:
         if last_detection_time is not None:
             remaining = min_period_s - (time.monotonic() - last_detection_time)
@@ -218,6 +236,20 @@ def _detection_loop():
                 time.sleep(remaining)
 
         read = frame_reader.read()
+        if read is not None and read["sequence"] != last_seq:
+            last_seq = read["sequence"]
+            last_new = time.monotonic()
+        elif time.monotonic() - last_new > CAMERA_STALE_S:
+            logging.warning("[aruco] No new camera frame for %.0f s - reattaching to the camera feed", CAMERA_STALE_S)
+            _drop_frame_reader(frame_reader)
+            frame_reader = _get_frame_reader(wait=True)
+            last_seq, last_new = None, time.monotonic()
+            continue
+        else:
+            # Same frame as last time: detecting it again would re-send
+            # an identical GAD measurement.
+            time.sleep(0.05)
+            continue
         # frame_reader.read() only guards against the shared-memory
         # segment not existing yet (see _get_frame_reader) - it can
         # still return a technically-valid seqlock read whose width/

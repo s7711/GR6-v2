@@ -58,6 +58,7 @@ RAW_NCOM_DIR = REPO_ROOT / "oxts-nav" / "data" / "raw-logs"
 CAMERA_CAL_DIR = REPO_ROOT / "camera" / "data"
 CAMERA_ACTIVE_CAL = REPO_ROOT / "shared" / "camera-cal.yaml"
 JOBS_STATUS_URL = f"http://127.0.0.1:{cfg['services']['jobs']['port']}/control/status"
+CAMERA_SETTINGS_URL = f"http://127.0.0.1:{camera_cfg['port']}/settings"
 MISSIONS_STATUS_URL = f"http://127.0.0.1:{cfg['services']['missions']['port']}/control/status"
 
 TICK_HZ = 20                # drive's feed rate - every drive sample gets its row
@@ -124,7 +125,21 @@ def _camera_info():
     except OSError:
         calibration = None
     extrinsics = aruco_cfg.get("camera_extrinsics", {})
-    return {"calibration": calibration, "hpr_cb": extrinsics.get("hpr_cb"), "d_xc_b": extrinsics.get("d_xc_b")}
+    return {"calibration": calibration, "hpr_cb": extrinsics.get("hpr_cb"), "d_xc_b": extrinsics.get("d_xc_b"),
+            "settings": _camera_settings()}
+
+
+def _camera_settings():
+    """The camera service's auto-exposure settings as it is running them
+    (its GET /settings), or None if it can't be asked. Recordings before
+    2026-12-11 have no "settings": they were all EV +0.7, mode Normal."""
+    try:
+        r = requests.get(CAMERA_SETTINGS_URL, timeout=1.0)
+        r.raise_for_status()
+        return r.json()
+    except (requests.RequestException, ValueError):
+        logging.warning("[recorder] Couldn't read the camera's settings from %s", CAMERA_SETTINGS_URL)
+        return None
 
 
 def _start_recording(reason):

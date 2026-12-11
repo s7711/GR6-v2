@@ -79,6 +79,43 @@ def push_configured_tuning():
         link.send(protocol.encode_tuning(name, left, right))
 
 
+TUNING_VERIFY_S = 30.0       # how long after startup configured tuning is checked against the pico's echo
+TUNING_VERIFY_PERIOD_S = 3.0  # the echo cycles one parameter per ~2 s round, so give each a full round
+
+
+def tuning_mismatches(configured: dict, snapshot: dict) -> list:
+    """Configured tuning parameters whose echo from the pico (tuning_<N>_L/R)
+    has arrived and differs from config - the echo is in hundredths for the
+    scaled ones. Not yet echoed counts as fine (not known to be wrong)."""
+    out = []
+    for name, (left, right) in configured.items():
+        if name not in protocol.ALL_TUNING_PARAMS:
+            continue
+        el, er = snapshot.get(f"tuning_{name}_L"), snapshot.get(f"tuning_{name}_R")
+        if el is None or er is None:
+            continue
+        tol = 0.006 if name in protocol.SCALED_TUNING_PARAMS else 0.5
+        if abs(el - left) > tol or abs(er - right) > tol:
+            out.append(name)
+    return out
+
+
+def verify_configured_tuning():
+    """Background, for TUNING_VERIFY_S after startup: re-send any configured
+    value the pico's echo says didn't take. Found 2026-12-11: drive started
+    a few seconds after a pico reset and the first value pushed (Kf) was
+    lost while the pico was still booting - Ki, sent just after, took.
+    Only the startup window: after it, a value changed live from the
+    Tuning page is left alone."""
+    configured = service_cfg.get("tuning", {})
+    deadline = time.monotonic() + TUNING_VERIFY_S
+    while configured and time.monotonic() < deadline:
+        time.sleep(TUNING_VERIFY_PERIOD_S)
+        for name in tuning_mismatches(configured, link.snapshot()):
+            logging.warning("[drive] Pico tuning %s doesn't match config - sending it again", name)
+            link.send(protocol.encode_tuning(name, *configured[name]))
+
+
 def log_firmware_version_once():
     """Runs once in a background thread at startup, purely to log a
     warning early if something's off — doesn't gate startup and doesn't
@@ -280,6 +317,7 @@ if __name__ == "__main__":
     link = SerialLink(service_cfg["serial_port"], service_cfg["baud"])
     link.start()
     push_configured_tuning()
+    threading.Thread(target=verify_configured_tuning, daemon=True).start()
     threading.Thread(target=log_firmware_version_once, daemon=True).start()
     debug_log.start()
     threading.Thread(target=_log_loop, daemon=True).start()

@@ -69,6 +69,13 @@ class DriveAppTestCase(unittest.TestCase):
         self.assertEqual(resp.status_code, 204)
         self.assertEqual(self.fake_serial.written, [b"Kp 150 200\n"])
 
+    def test_tuning_mismatches_finds_a_value_that_didnt_take(self):
+        configured = {"Kf": [1.8, 1.8], "Ki": [1.5, 1.5], "Am": [100, 100]}
+        snap = {"tuning_Kf_L": 0.0, "tuning_Kf_R": 0.0, "tuning_Ki_L": 1.5, "tuning_Ki_R": 1.5}
+        self.assertEqual(app.tuning_mismatches(configured, snap), ["Kf"])     # Am not echoed yet: not known wrong
+        snap.update(tuning_Kf_L=1.8, tuning_Kf_R=1.8, tuning_Am_L=100, tuning_Am_R=100)
+        self.assertEqual(app.tuning_mismatches(configured, snap), [])
+
     def test_tuning_unknown_param_rejected(self):
         resp = self.client.post("/tuning", json={"name": "Nope", "left": 1.0, "right": 1.0})
         self.assertEqual(resp.status_code, 400)

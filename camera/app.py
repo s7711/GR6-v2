@@ -25,7 +25,7 @@ from shared.frame_ipc import FrameWriter  # noqa: E402
 from shared.stream_jpeg import encode_stream_jpeg  # noqa: E402
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
-from bg_camera import RESOLUTION, BgCamera  # noqa: E402
+from bg_camera import DEFAULT_AE_EXPOSURE_MODE, DEFAULT_EXPOSURE_VALUE, RESOLUTION, BgCamera  # noqa: E402
 import calibrations  # noqa: E402
 from calibration import ACTIVE_CAL_PATH, DATA_DIR, CalibrationSession  # noqa: E402
 
@@ -42,7 +42,14 @@ cfg = load_config()
 service_cfg = cfg["services"]["camera"]
 camera_fps = service_cfg["camera_fps"]
 
-cam = BgCamera(fps=camera_fps)
+# What this process actually applied - config.yaml is only read at startup,
+# so the recorder asks here (GET /settings) rather than reading config.
+camera_settings = {"fps": camera_fps,
+                   "exposure_value": float(service_cfg.get("exposure_value", DEFAULT_EXPOSURE_VALUE)),
+                   "ae_exposure_mode": service_cfg.get("ae_exposure_mode", DEFAULT_AE_EXPOSURE_MODE),
+                   "analogue_gain": service_cfg.get("analogue_gain")}       # None: automatic
+cam = BgCamera(fps=camera_fps, exposure_value=camera_settings["exposure_value"],
+               ae_exposure_mode=camera_settings["ae_exposure_mode"], analogue_gain=camera_settings["analogue_gain"])
 writer = FrameWriter(service_cfg["camera_shm_name"], *RESOLUTION)
 calibration_session = CalibrationSession(cam)
 
@@ -74,6 +81,12 @@ def mjpeg_generator():
         # which also does the BGR->RGB reversal picamera2's "RGB888" needs).
         jpeg = encode_stream_jpeg(frame, service_cfg["stream_width"], service_cfg["stream_jpeg_quality"])
         yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+
+
+@app.route("/settings")
+def settings():
+    """The auto-exposure settings this camera process started with (the recorder saves them in each recording's meta.json)."""
+    return jsonify(camera_settings)
 
 
 @app.route("/camera.mjpg")

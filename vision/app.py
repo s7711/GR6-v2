@@ -151,7 +151,19 @@ def api_info():
         abort(404)
     info = common.read_info(name)
     info["files"] = sorted(p.name for p in (MAPS / name).iterdir() if p.is_file())
+    info["recordings"] = _map_recordings_camera(name)
     return jsonify(info)
+
+
+def _map_recordings_camera(name):
+    """Camera settings and exposure/gain of the recordings a map's keyframes
+    came from (its kf_rec), for the info dialog; [] if the map has none."""
+    try:
+        with np.load(MAPS / name / "map.npz") as m:
+            recs = sorted(set(m["kf_rec"].tolist())) if "kf_rec" in m.files else []
+    except (OSError, ValueError):
+        return []
+    return [common.recording_camera(r) for r in recs]
 
 
 @app.route("/api/info/comment", methods=["POST"])

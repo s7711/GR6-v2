@@ -19,14 +19,35 @@ import picamera2
 RESOLUTION = (1280, 960)  # (width, height) — fixed, see camera-prd.md
 
 
+# Auto-exposure defaults: what GR6-v1's bgCamera2.py set (EV +0.7, no
+# reason recorded) and libcamera's own default mode. config.yaml's camera
+# settings override them - see camera-prd.md "Exposure settings".
+DEFAULT_EXPOSURE_VALUE = 0.7
+DEFAULT_AE_EXPOSURE_MODE = "Normal"
+AE_EXPOSURE_MODES = ("Normal", "Short", "Long")      # libcamera's controls.AeExposureModeEnum names (Custom left out)
+
+
 class BgCamera:
-    def __init__(self, fps=5):
+    def __init__(self, fps=5, exposure_value=DEFAULT_EXPOSURE_VALUE, ae_exposure_mode=DEFAULT_AE_EXPOSURE_MODE,
+                 analogue_gain=None):
+        if ae_exposure_mode not in AE_EXPOSURE_MODES:
+            raise ValueError(f"ae_exposure_mode {ae_exposure_mode!r} is not one of {AE_EXPOSURE_MODES}")
         self.period = 1.0 / fps
         self.picam = picamera2.Picamera2()
         config = self.picam.create_still_configuration(main={"format": "RGB888", "size": RESOLUTION})
         self.picam.configure(config)
         self.picam.start()
-        self.picam.set_controls({"ExposureValue": 0.7})
+        from libcamera import controls
+        ctl = {"ExposureValue": float(exposure_value),
+               "AeExposureMode": getattr(controls.AeExposureModeEnum, ae_exposure_mode)}
+        if analogue_gain:
+            # Fixed gain: auto-exposure then sets only the exposure time.
+            # 2026-12-11 (OV5647, outdoors): AE held 10 ms at gain 1 in every
+            # AeExposureMode - it keeps exposures on 10 ms multiples
+            # (mains flicker) - so the mode alone never shortened it;
+            # gain 4 gave 2.6 ms in the same light.
+            ctl["AnalogueGain"] = float(analogue_gain)
+        self.picam.set_controls(ctl)
 
         self._cond = threading.Condition()
         self._frame = None

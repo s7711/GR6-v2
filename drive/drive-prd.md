@@ -116,6 +116,19 @@ are now two DRV8871s (hardware current limit ~2 A each) - see
 navigate watches the `SF` flag in drive's feed and aborts its run straight
 away with "stall cutoff: ... jammed" (2026-11-30, see navigate-prd.md).
 
+**Breakaway boost (firmware 261211#2):** with Ki 1.5 a wheel held by a
+stone only reached about PWM 120 before the stall cutoff tripped. Now,
+if a wheel has a nonzero set speed but has moved fewer than 2 counts for
+300 ms, the firmware adds an extra +25 PWM per 100 ms tick (in the
+direction of travel) on top of the PID output, up to MotorMax (250):
+full power within about 1.3 s of it stopping (sooner, as the PID output
+already counts towards it). The boost halves each tick the
+wheel moves again, and resets to 0 on any stop, sign change or stall
+cutoff. It does not change the cutoff timing (still 1.5 s at PWM ≥ 60),
+so a wheel that really is jammed still gets cut. Telemetry `BO <left>
+<right>` reports it. Ben's hand test: full PWM from about 0.1 s after
+the hold, and noticeably stronger than before, though not strong.
+
 **Telemetry (microcontroller → Pi), one line per update, cycled
 round-robin roughly every 10ms:**
 
@@ -128,6 +141,7 @@ round-robin roughly every 10ms:**
 | `EI <left> <right>` | PID integral term. |
 | `ED <left> <right>` | PID derivative term. |
 | `MO <left> <right>` | Raw motor PWM output. |
+| `BO <left> <right>` | Breakaway boost currently added to the PWM (firmware 261211#2+), see above. |
 | `WP <0\|1>` | Current pump state. |
 | `GO <n>` | Control-loop ramp state (0 = disabled). |
 | `SF <left> <right>` | Stall cutoff latched (1) per side (Pico firmware 261128+). Sent when it trips, every telemetry cycle while set, and once as `SF 0 0` when a stop clears it. |
@@ -256,7 +270,10 @@ cases in one code path — classic Arduino boards reset on serial-port-
 open (DTR toggle), so opening the port from a fresh `drive` process
 tends to coincide with the microcontroller resetting to its own
 hard-coded firmware defaults, which `drive` then immediately overwrites
-with the configured values. The live tuning page (raw passthrough,
+with the configured values. The first command after the port opens is
+sometimes lost (seen twice on 2026-12-11, cause unknown), so for 30 s
+after startup drive compares the echoed values with config every 3 s
+and sends again any that don't match. The live tuning page (raw passthrough,
 same as GR6-v1's `&`-prefixed commands) stays for active tuning work;
 the config file is what makes a good set of values durable across
 restarts/reflashes rather than lost the moment someone else fiddles

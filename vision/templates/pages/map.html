@@ -118,6 +118,9 @@
     <b>How it was made</b> <span class="text-body-secondary">(oldest step first; steps from the maps it was derived from are shaded)</span>
     <table class="table table-sm align-top mt-1"><thead><tr><th>Time</th><th>Map</th><th>Step</th><th>Settings</th><th>Results</th></tr></thead>
       <tbody id="infoSteps"></tbody></table>
+    <b>Recordings</b> <span class="text-body-secondary">(those its keyframes came from: camera auto-exposure settings, and each frame's exposure and gain, median with 5-95 % range)</span>
+    <table class="table table-sm mt-1"><thead><tr><th>Recording</th><th>Exposure value</th><th>AE mode</th><th>Frames</th><th>Exposure ms</th><th>Gain</th></tr></thead>
+      <tbody id="infoRecs"></tbody></table>
     <div id="infoFiles" class="text-body-secondary"></div>
   </div>
 </div></div></div>
@@ -437,6 +440,12 @@ async function showInfo() {
     `<tr class="${s.map === name ? "" : "table-secondary"}"><td class="text-nowrap">${esc((s.time || "").replace("T", " "))}</td>` +
     `<td>${esc(s.map || "")}</td><td>${esc(s.script || "")}${s.note ? `<div class="text-body-secondary">${esc(s.note)}</div>` : ""}</td>` +
     `<td>${fmtDict(s.settings)}</td><td>${fmtDict(s.summary)}</td></tr>`).join("");
+  const rng = v => v ? `${fmtVal(v[0])} (${fmtVal(v[1])}-${fmtVal(v[2])})` : "-";
+  document.getElementById("infoRecs").innerHTML = (info.recordings || []).map(r =>
+    `<tr><td>${esc(r.recording)}</td>` +
+    `<td>${esc((r.exposure_value > 0 ? "+" : "") + r.exposure_value)}${r.settings_recorded ? "" : ' <span class="text-body-secondary" title="before recordings saved the settings (2026-12-11); unchanged since 2026-07">(not recorded, was fixed)</span>'}</td>` +
+    `<td>${esc(r.ae_exposure_mode)}${r.analogue_gain ? `, gain fixed at ${esc(r.analogue_gain)}` : ""}</td><td>${esc(fmtVal(r.frames))}</td><td>${esc(rng(r.exposure_ms))}</td><td>${esc(rng(r.gain))}</td></tr>`).join("")
+    || `<tr><td colspan="6" class="text-body-secondary">No keyframe recordings in this map.</td></tr>`;
   document.getElementById("infoFiles").textContent = "Files: " + (info.files || []).join(", ");
   bootstrap.Modal.getOrCreateInstance(document.getElementById("infoModal")).show();
 }

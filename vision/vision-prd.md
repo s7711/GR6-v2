@@ -340,6 +340,18 @@ over fixed thresholds.
      1024;
    - matching: only landmarks under a sigma limit, and a cheaper
      candidate selection (see 7);
+   - **(2026-12-11, started) gate matches with the INS prior**: compare
+     each feature only with the landmarks the INS pose projects near it
+     (radius = attitude allowance in px + fx x position sigma / depth),
+     instead of all ~7,500 in view. Ben: the gate is easy to control -
+     narrow while the xNAV is accurate, wider when it isn't; if it is
+     still too slow, pre-computed sparser maps (nearby landmarks thinned
+     at random). The pose is still from vision alone; only the
+     candidates come from the prior;
+   - later, if the gate isn't enough (Ben 2026-12-11): **keep only the
+     landmarks that are seen or used most often** (e.g. 7,500 in view
+     down to ~750), from replay inlier counts across drives - overlaps
+     with landmark summarisation (6);
    - hardware last: Pi 5 in the next robot rather than a refit.
 6. **Landmark summarisation** (Ben): fewer, reliably re-found landmarks
    with good spread. Needs more runs on different days and in different
