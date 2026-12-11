@@ -262,7 +262,7 @@ def api_overlay(kf):
         feats = [[round(float(x), 1), round(float(y), 1), int(o)] for (x, y), o in zip(kp, octv)]
     o = m.kf_obs[m.kf_starts[kf]:m.kf_starts[kf + 1]]
     Xc = (m.P - m.kf_p[kf]) @ R_nC              # landmarks in camera axes
-    front = (Xc[:, 2] > 0.5) & (np.linalg.norm(Xc, axis=1) < PROJECT_MAX_RANGE_M)
+    front = common.in_view_cone(Xc, common.view_limits(m.K, m.D, W, H)) & (np.linalg.norm(Xc, axis=1) < PROJECT_MAX_RANGE_M)
     idx = np.where(front)[0]
     uv = cv2.projectPoints(Xc[idx], np.zeros(3), np.zeros(3), m.K, m.D)[0].reshape(-1, 2) if len(idx) else np.zeros((0, 2))
     inside = (uv[:, 0] >= 0) & (uv[:, 0] < W) & (uv[:, 1] >= 0) & (uv[:, 1] < H)

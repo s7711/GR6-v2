@@ -38,15 +38,16 @@ XFEAT = Path.home() / "xfeat"
 class XFeatFrames:
     """XFeat on a frame and mutual-nearest matching to landmark descriptors."""
     def __init__(self, top_k, threads, onnx=None):
+        self.onnx, self.torch, self.xf, self.top_k = None, None, None, top_k
+        if onnx:          # no torch needed (the robot's services venv has none)
+            from xfeat_onnx import XFeatOnnx
+            self.onnx = XFeatOnnx(onnx, top_k, threads)
+            return
         import torch
         torch.set_num_threads(threads)
         sys.path.insert(0, str(XFEAT))
         from modules.xfeat import XFeat
-        self.onnx = None
-        if onnx:
-            from xfeat_onnx import XFeatOnnx
-            self.onnx = XFeatOnnx(onnx, top_k, threads)
-        self.torch, self.xf, self.top_k = torch, (None if onnx else XFeat(top_k=top_k)), top_k
+        self.torch, self.xf = torch, XFeat(top_k=top_k)
 
     def features(self, path):
         img = cv2.imread(str(path))
@@ -60,12 +61,18 @@ class XFeatFrames:
 
     @staticmethod
     def match(des, Dm):
-        """(query index, landmark row) pairs: mutual nearest, cosine >= XFEAT_MIN_COS."""
+        """(query index, landmark row) pairs: mutual nearest, cosine >= XFEAT_MIN_COS.
+        The landmark side's best feature is found only for the landmarks some
+        feature chose (at most top_k of ~7,500): a column argmax over all of S
+        reads it with a stride and took ~100 ms of ~260 on the Pi 4. Same
+        matches as the full check."""
         S = des @ Dm.T
-        j = S.argmax(1)
-        i = S.argmax(0)
         q = np.arange(len(des))
-        ok = (i[j] == q) & (S[q, j] >= XFEAT_MIN_COS)
+        j = S.argmax(1)
+        keep = S[q, j] >= XFEAT_MIN_COS
+        q, j = q[keep], j[keep]
+        ju, inv = np.unique(j, return_inverse=True)
+        ok = S[:, ju].argmax(0)[inv] == q
         return list(zip(q[ok].tolist(), j[ok].tolist()))
 
     @staticmethod
@@ -144,6 +151,7 @@ def main():
     ap.add_argument("--gate-pos", type=float, default=0.1, help="position uncertainty (m) for --gate-px (default 0.1)")
     ap.add_argument("--prior-offset", type=float, nargs=3, metavar=("N", "E", "YAW_DEG"), default=(0.0, 0.0, 0.0),
                     help="offset the INS pose used to pick candidate landmarks (a drifted INS); errors are still against the INS")
+    ap.add_argument("--max-range", type=float, default=MAX_RANGE_M, help=f"ignore landmarks further than this (m, default {MAX_RANGE_M:g})")
     ap.add_argument("--onnx", type=Path, help="XFeat through ONNX Runtime with this model (xfeat_onnx.py); its name goes into the output label")
     a = ap.parse_args()
     cv2.setNumThreads(1)
@@ -180,6 +188,7 @@ def main():
         bf = cv2.BFMatcher(cv2.NORM_HAMMING)
     if a.gate_px is not None and not use_xfeat:
         sys.exit("--gate-px is for XFeat maps")
+    xn_lim = bench.view_limits(K, D, W, H, VIEW_MARGIN_PX)
     p_off = np.array([a.prior_offset[0], a.prior_offset[1], 0.0])
     yaw_off = np.radians(a.prior_offset[2])
     Rz_off = np.array([[np.cos(yaw_off), -np.sin(yaw_off), 0], [np.sin(yaw_off), np.cos(yaw_off), 0], [0, 0, 1]])
@@ -204,7 +213,7 @@ def main():
             out.append(rec); continue
         R_Cn = (r["R_nC"] if not yaw_off else Rz_off @ r["R_nC"]).T
         Xc = (P - (r["p_cam"] + p_off)) @ R_Cn.T
-        front = (Xc[:, 2] > 0.5) & (np.linalg.norm(Xc, axis=1) < MAX_RANGE_M)
+        front = bench.in_view_cone(Xc, xn_lim) & (np.linalg.norm(Xc, axis=1) < a.max_range)   # also skips ~60% of projectPoints
         uv = np.full((len(P), 2), -1e9)
         if front.any():
             uv[front] = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
@@ -283,6 +292,8 @@ def main():
     label = (a.data or a.rec or a.job or "all") + (f"_sigma{a.max_sigma:g}" if a.max_sigma else "") + \
         (f"_every{a.every}" if a.every > 1 else "") + (f"_first{a.limit}" if a.limit else "") + \
         (f"_{a.onnx.stem}" if a.onnx else "") + \
+        (f"_topk{a.top_k}" if use_xfeat and a.top_k != int(m["xfeat_top_k"]) else "") + \
+        (f"_range{a.max_range:g}" if a.max_range != MAX_RANGE_M else "") + \
         (f"_gate{a.gate_px:g}+{a.gate_pos:g}m" if a.gate_px is not None else "") + \
         ("_prior{:+g},{:+g},{:+g}".format(*a.prior_offset) if any(a.prior_offset) else "")
     stem = d / f"replay_{label}"

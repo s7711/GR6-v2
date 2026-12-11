@@ -132,6 +132,7 @@ def main():
     sig_att = F * math.radians(ATT_SIGMA_DEG)
     obs_l, obs_f, obs_k, obs_d = [], [], [], []
     stats = dict(in_view=0, with_candidates=0, accepted=0, ratio_fail=0, ham_fail=0, conflicts=0)
+    lim = common.view_limits(K, D)
     t0 = time.time()
     for k in range(nkf):
         fs, fe = f_start[k], f_start[k + 1]
@@ -139,7 +140,7 @@ def main():
             continue
         Xc = (X - C[k]) @ R_nC[k]
         r = np.linalg.norm(Xc, axis=1)
-        vis = np.where((Xc[:, 2] > 0.5) & (r < MAX_RANGE_M))[0]
+        vis = np.where(common.in_view_cone(Xc, lim) & (r < MAX_RANGE_M))[0]
         if not len(vis):
             continue
         uv = cv2.projectPoints(Xc[vis], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)

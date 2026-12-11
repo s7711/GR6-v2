@@ -38,7 +38,7 @@ def main():
         R_nC, C = m["kf_R_nC"], m["kf_p_cam"]
         Xc = np.einsum("kji,kj->ki", R_nC, X - C)          # spot in each camera's axes
         rng = np.linalg.norm(Xc, axis=1)
-        front = (Xc[:, 2] > 0.5) & (rng < MAX_RANGE_M)
+        front = common.in_view_cone(Xc, common.view_limits(K, D, W, H)) & (rng < MAX_RANGE_M)
         uv = np.full((len(C), 2), -1.0)
         uv[front] = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
         in_view = front & (uv[:, 0] >= 0) & (uv[:, 0] < W) & (uv[:, 1] >= 0) & (uv[:, 1] < H)

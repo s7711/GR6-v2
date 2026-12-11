@@ -78,6 +78,28 @@ def colmap_lens(params):
     return K, p[4:12].reshape(1, -1)
 
 
+def view_limits(K, D, W=640, H=480, margin_px=40, slack=1.1):
+    """|x/z|, |y/z| limits (camera axes) beyond which a point can't be in
+    the W x H image (plus margin_px): the image border undistorted, widened
+    by slack. Check these BEFORE trusting cv2.projectPoints: the lens's
+    distortion polynomial folds back at wide angles (map lens: x/z 0.8 ->
+    u 784, 1.0 -> 732, back inside the margin), so points ~45-50 deg off
+    axis, well outside the ~32 deg half-angle, projected into the image.
+    17% of localise's "visible" landmarks were such points (2026-12-11)."""
+    n = 50
+    xs, ys = np.linspace(-margin_px, W + margin_px, n), np.linspace(-margin_px, H + margin_px, n)
+    edge = np.concatenate([np.c_[xs, np.full(n, ys[0])], np.c_[xs, np.full(n, ys[-1])],
+                           np.c_[np.full(n, xs[0]), ys], np.c_[np.full(n, xs[-1]), ys]]).astype(np.float64)
+    xn = cv2.undistortPoints(edge.reshape(-1, 1, 2), K, D).reshape(-1, 2)
+    return slack * np.abs(xn).max(0)
+
+
+def in_view_cone(Xc, lim, min_depth=0.5):
+    """Camera-axes points in front (z > min_depth) and inside view_limits."""
+    z = Xc[..., 2]
+    return (z > min_depth) & (np.abs(Xc[..., 0]) < lim[0] * z) & (np.abs(Xc[..., 1]) < lim[1] * z)
+
+
 def map_lens(z):
     """A map's own lens (K, D, saved by colmap/to_map.py and carried on by
     triangulate.py) if it has one, else the calibration at 640x480. Maps
