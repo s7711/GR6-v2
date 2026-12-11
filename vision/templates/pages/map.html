@@ -444,7 +444,7 @@ async function showInfo() {
   document.getElementById("infoRecs").innerHTML = (info.recordings || []).map(r =>
     `<tr><td>${esc(r.recording)}</td>` +
     `<td>${esc((r.exposure_value > 0 ? "+" : "") + r.exposure_value)}${r.settings_recorded ? "" : ' <span class="text-body-secondary" title="before recordings saved the settings (2026-12-11); unchanged since 2026-07">(not recorded, was fixed)</span>'}</td>` +
-    `<td>${esc(r.ae_exposure_mode)}${r.analogue_gain ? `, gain fixed at ${esc(r.analogue_gain)}` : ""}</td><td>${esc(fmtVal(r.frames))}</td><td>${esc(rng(r.exposure_ms))}</td><td>${esc(rng(r.gain))}</td></tr>`).join("")
+    `<td>${esc(r.ae_exposure_mode)}${r.analogue_gain ? (r.max_analogue_gain ? `, gain ${esc(r.analogue_gain)}-${esc(r.max_analogue_gain)} (raised above ${esc(r.gain_raise_above_ms)} ms)` : `, gain fixed at ${esc(r.analogue_gain)}`) : ""}</td><td>${esc(fmtVal(r.frames))}</td><td>${esc(rng(r.exposure_ms))}</td><td>${esc(rng(r.gain))}</td></tr>`).join("")
     || `<tr><td colspan="6" class="text-body-secondary">No keyframe recordings in this map.</td></tr>`;
   document.getElementById("infoFiles").textContent = "Files: " + (info.files || []).join(", ");
   bootstrap.Modal.getOrCreateInstance(document.getElementById("infoModal")).show();

@@ -26,10 +26,30 @@ DEFAULT_EXPOSURE_VALUE = 0.7
 DEFAULT_AE_EXPOSURE_MODE = "Normal"
 AE_EXPOSURE_MODES = ("Normal", "Short", "Long")      # libcamera's controls.AeExposureModeEnum names (Custom left out)
 
+# Gain stepping (with a fixed analogue_gain and a max_analogue_gain): once
+# a second, raise the gain while the exposure is long, lower it back
+# towards analogue_gain while it is short. One step changes the exposure
+# by about GAIN_STEP, which can't carry it across both thresholds, so it
+# doesn't hunt. See camera-prd.md "Exposure settings".
+GAIN_STEP = 1.5
+GAIN_ADJUST_PERIOD_S = 1.0
+DEFAULT_GAIN_RAISE_ABOVE_MS = 5.0
+DEFAULT_GAIN_LOWER_BELOW_MS = 2.0
+
+
+def next_gain(gain, exposure_ms, min_gain, max_gain, raise_above_ms, lower_below_ms):
+    """The gain to set next, or None to leave it."""
+    if exposure_ms > raise_above_ms and gain < max_gain:
+        return min(max_gain, gain * GAIN_STEP)
+    if exposure_ms < lower_below_ms and gain > min_gain:
+        return max(min_gain, gain / GAIN_STEP)
+    return None
+
 
 class BgCamera:
     def __init__(self, fps=5, exposure_value=DEFAULT_EXPOSURE_VALUE, ae_exposure_mode=DEFAULT_AE_EXPOSURE_MODE,
-                 analogue_gain=None):
+                 analogue_gain=None, max_analogue_gain=None, gain_raise_above_ms=DEFAULT_GAIN_RAISE_ABOVE_MS,
+                 gain_lower_below_ms=DEFAULT_GAIN_LOWER_BELOW_MS):
         if ae_exposure_mode not in AE_EXPOSURE_MODES:
             raise ValueError(f"ae_exposure_mode {ae_exposure_mode!r} is not one of {AE_EXPOSURE_MODES}")
         self.period = 1.0 / fps
@@ -48,6 +68,19 @@ class BgCamera:
             # gain 4 gave 2.6 ms in the same light.
             ctl["AnalogueGain"] = float(analogue_gain)
         self.picam.set_controls(ctl)
+
+        # The sensor's own AnalogueGain range, as libcamera reports it.
+        self.gain_limits = tuple(float(x) for x in self.picam.camera_controls["AnalogueGain"][:2])
+        self._gain_set = float(analogue_gain) if analogue_gain else None
+        self._gain_min = self._gain_set
+        self._gain_max = None
+        if analogue_gain and max_analogue_gain:
+            self._gain_max = min(float(max_analogue_gain), self.gain_limits[1])
+            if gain_lower_below_ms * GAIN_STEP >= gain_raise_above_ms:
+                raise ValueError("gain_lower_below_ms x 1.5 must be below gain_raise_above_ms, or the gain hunts")
+        self._gain_raise_above_ms = gain_raise_above_ms
+        self._gain_lower_below_ms = gain_lower_below_ms
+        self._next_gain_check = time.monotonic()
 
         self._cond = threading.Condition()
         self._frame = None
@@ -79,12 +112,28 @@ class BgCamera:
                 self._sequence += 1
                 self._cond.notify_all()
 
+            if self._gain_max is not None and time.monotonic() >= self._next_gain_check:
+                self._adjust_gain(metadata.get("ExposureTime"))
+
             next_tick += self.period
             sleep_for = next_tick - time.monotonic()
             if sleep_for > 0:
                 time.sleep(sleep_for)
             else:
                 next_tick = time.monotonic()  # Fell behind — resync rather than spin to catch up
+
+    def _adjust_gain(self, exposure_us):
+        if not exposure_us:
+            return
+        gain = next_gain(self._gain_set, exposure_us / 1000, self._gain_min, self._gain_max,
+                         self._gain_raise_above_ms, self._gain_lower_below_ms)
+        if gain is None:
+            self._next_gain_check = time.monotonic() + GAIN_ADJUST_PERIOD_S / 5   # check again soon
+            return
+        self.picam.set_controls({"AnalogueGain": gain})
+        self._gain_set = gain
+        # Give auto-exposure time to respond before judging the result.
+        self._next_gain_check = time.monotonic() + GAIN_ADJUST_PERIOD_S
 
     def latest(self):
         """Waits for the next frame. Returns (frame, timestamp,

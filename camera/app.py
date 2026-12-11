@@ -25,7 +25,8 @@ from shared.frame_ipc import FrameWriter  # noqa: E402
 from shared.stream_jpeg import encode_stream_jpeg  # noqa: E402
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
-from bg_camera import DEFAULT_AE_EXPOSURE_MODE, DEFAULT_EXPOSURE_VALUE, RESOLUTION, BgCamera  # noqa: E402
+from bg_camera import (DEFAULT_AE_EXPOSURE_MODE, DEFAULT_EXPOSURE_VALUE, DEFAULT_GAIN_LOWER_BELOW_MS,  # noqa: E402
+                       DEFAULT_GAIN_RAISE_ABOVE_MS, RESOLUTION, BgCamera)
 import calibrations  # noqa: E402
 from calibration import ACTIVE_CAL_PATH, DATA_DIR, CalibrationSession  # noqa: E402
 
@@ -47,9 +48,12 @@ camera_fps = service_cfg["camera_fps"]
 camera_settings = {"fps": camera_fps,
                    "exposure_value": float(service_cfg.get("exposure_value", DEFAULT_EXPOSURE_VALUE)),
                    "ae_exposure_mode": service_cfg.get("ae_exposure_mode", DEFAULT_AE_EXPOSURE_MODE),
-                   "analogue_gain": service_cfg.get("analogue_gain")}       # None: automatic
-cam = BgCamera(fps=camera_fps, exposure_value=camera_settings["exposure_value"],
-               ae_exposure_mode=camera_settings["ae_exposure_mode"], analogue_gain=camera_settings["analogue_gain"])
+                   "analogue_gain": service_cfg.get("analogue_gain"),       # None: automatic
+                   "max_analogue_gain": service_cfg.get("max_analogue_gain"),  # None: analogue_gain stays fixed
+                   "gain_raise_above_ms": float(service_cfg.get("gain_raise_above_ms", DEFAULT_GAIN_RAISE_ABOVE_MS)),
+                   "gain_lower_below_ms": float(service_cfg.get("gain_lower_below_ms", DEFAULT_GAIN_LOWER_BELOW_MS))}
+cam = BgCamera(fps=camera_fps, **{k: v for k, v in camera_settings.items() if k != "fps"})
+camera_settings["analogue_gain_limits"] = list(cam.gain_limits)   # the sensor's range, as libcamera reports it
 writer = FrameWriter(service_cfg["camera_shm_name"], *RESOLUTION)
 calibration_session = CalibrationSession(cam)
 

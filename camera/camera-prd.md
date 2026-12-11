@@ -517,6 +517,33 @@ a note on why one was made, or switch back to an older one.
 - Logic in `calibrations.py`, tested in `test_calibrations.py` against
   temporary folders only.
 
+### Exposure settings (added 2026-12-11)
+
+For vision, motion blur matters more than noise. From config
+(`exposure_value`, `ae_exposure_mode`, `analogue_gain`,
+`max_analogue_gain`, `gain_raise_above_ms`, `gain_lower_below_ms`),
+read at startup only:
+
+- EV 0 (was +0.7 from GR6-v1, no reason recorded) and AeExposureMode
+  Short. On the OV5647 outdoors the auto-exposure kept 10 ms at gain 1
+  in every mode: it holds exposures on 10 ms multiples (mains flicker),
+  so the mode alone changed nothing.
+- A fixed `analogue_gain` makes auto-exposure set only the exposure
+  time: gain 4 gave about 2.6 ms where gain 1 gave 10 ms. Ben found the
+  gain 4 images clearer, and vision localised as well with them.
+- With `max_analogue_gain` too, the gain steps up (x1.5, at most once a
+  second) while the exposure is over `gain_raise_above_ms` (5 ms), and
+  back towards `analogue_gain` while it is under `gain_lower_below_ms`
+  (2 ms). x1.5 changes the exposure by less than the gap between the
+  two, so it doesn't hunt. 5 ms at 20 deg/s turning smears about 1 px
+  at 640 wide. libcamera reports the OV5647's gain range as 1-63.9
+  (the register range, probably not all true analogue gain); the cap
+  is 12. Indoors at dusk: gain 12, 25 ms.
+
+GET /settings returns what the process applied, plus the sensor's
+`analogue_gain_limits`. The recorder saves it in each recording's
+meta.json; each frame's exposure and gain are in frames.jsonl.
+
 ## Config additions (shared config file)
 
 Under this service's own entry: `camera_fps` (capture rate),

@@ -76,6 +76,7 @@ services:
     exposure_value: 0.0         # optional, auto-exposure target in EV stops (libcamera ExposureValue); default 0.7 (GR6-v1's value)
     ae_exposure_mode: Short     # optional, Normal / Short / Long (libcamera AeExposureMode); default Normal. Outdoors the AE keeps to 10 ms multiples (mains flicker) so this alone may change nothing
     analogue_gain: 4.0          # optional, fixes the gain so auto-exposure sets only the exposure time (outdoors 10 ms at gain 1 -> ~2.6 ms at gain 4); leave out for automatic gain
+    max_analogue_gain: 12.0     # optional, with analogue_gain: raise the gain (x1.5 a second) while the exposure is over gain_raise_above_ms (default 5), back down to analogue_gain under gain_lower_below_ms (default 2); capped at the sensor's own limit
     camera_shm_name: gr6-camera-frame
     stream_width: 640           # browser video (camera.mjpg/aruco.mjpg) is scaled to this width - 1280x960 frames are still what detection/calibration use, see shared/stream_jpeg.py
     stream_jpeg_quality: 50     # browser video JPEG quality - ~40KB/frame at 640 wide vs ~190KB full-size at the old default (75); less wifi airtime near the GNSS antennas (2026-10-02)
