@@ -262,6 +262,29 @@ the config file is what makes a good set of values durable across
 restarts/reflashes rather than lost the moment someone else fiddles
 with the live page.
 
+**Measuring a change: `drive/step_test.py`** (2026-12-11). Drives a
+fixed pattern of wheel-speed steps (0.1 / 0.2 / 0.1 / 0 m/s forwards,
+the same backwards, then a turn in place each way: about 1.2 m of
+clear ground), optionally with gains set live (`--set Kf=1.8`), puts
+the original gains back afterwards, and reports each step's lag behind
+the Am ramp, overshoot and steady-state error from the drive log. It
+saves a JSON and a plot in `drive/data/step_tests/`. It drives
+open-loop (no path, no steering), so it refuses to start while
+navigate, a job or a mission is running. Run it on smooth ground:
+gravel scatters wheel speed by about 0.04 m/s.
+
+First use, swept concrete, 2026-12-11: the firmware defaults (Kf 0,
+Ki 3, Id 0.97) left the wheels 12 % slow on average (31 % at 0.2 m/s).
+The leaky integrator settles where its output balances the error, so
+it can't remove a steady error. Kf 2.0 removed the error but gave
+about 50 % overshoot when a wheel started from rest. Kf 1.8 with
+Ki 1.5 gave about ±5 % with no bias and about 25 % overshoot from rest.
+On the "Stables figure8" path the full run went from 35.0 s to 28.7 s
+and path rms from 4.8 to 4.2 cm. Those two values are in config.yaml;
+Kp, Id, Am and Kb are unchanged. A wheel-speed ripple of about
+±0.02 m/s was the same with every set of gains, so it is not the
+controller.
+
 ### Ultrasonics: telemetry only, not acted on, for now
 Per your plan (map first, then assess ultrasonic consistency against
 it, then build `safety`), `drive` just publishes the five raw ranges
