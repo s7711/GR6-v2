@@ -46,7 +46,8 @@ DATASETS = {
                       "this run - check the INS accuracy before trusting any of it; stall cutoff twice at step 101 "
                       "(left wheel), resumed, finished"},
 }
-MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears
+MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears; replay default
+                      # only - mapping (tracks.py) uses the blur limit instead
 # Rotation blur (Ben, 2026-12-10: dim light, ~28 ms exposures, about half the
 # frames visibly smeared): |INS angular rate| x exposure x focal length, in
 # pixels at 640x480. Catches pitch/roll from bumps, which MAX_WZ (yaw only)
