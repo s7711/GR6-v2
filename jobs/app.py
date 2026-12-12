@@ -21,6 +21,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.queued_writer import QueuedWriter  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
@@ -65,9 +66,9 @@ oxtsnav_cfg = cfg["services"]["oxts-nav"]
 JOBS_DIR = Path(__file__).resolve().parent.parent / service_cfg["jobs_dir"]
 LOGS_DIR = JOBS_DIR / "logs"
 NAVIGATE_PATHS_DIR = Path(__file__).resolve().parent.parent / navigate_cfg["paths_dir"]
-NAVIGATE_BASE_URL = f"http://localhost:{navigate_cfg['port']}"  # server-to-server, see navigate/app.py's own DRIVE_BASE_URL comment
-WATERBUTT_BASE_URL = f"http://localhost:{waterbutt_cfg['port']}"  # server-to-server - "fill" steps talk to waterbutt directly, it's a peer service like navigate, not owned by navigate the way drive is
-OXTSNAV_BASE_URL = f"http://localhost:{oxtsnav_cfg['port']}"  # server-to-server - a `pause` step's own aruco_priority flag calls oxts-nav's /gnss endpoints directly, same peer-service reasoning as WATERBUTT_BASE_URL above (oxts-nav, not navigate, is the sole owner of the actual GNSS state - see navigate/app.py's own "Aruco priority" comment)
+NAVIGATE_BASE_URL = peer_url("navigate")  # server-to-server, see navigate/app.py's own DRIVE_BASE_URL comment
+WATERBUTT_BASE_URL = peer_url("waterbutt")  # server-to-server - "fill" steps talk to waterbutt directly, it's a peer service like navigate, not owned by navigate the way drive is
+OXTSNAV_BASE_URL = peer_url("oxts-nav")  # server-to-server - a `pause` step's own aruco_priority flag calls oxts-nav's /gnss endpoints directly, same peer-service reasoning as WATERBUTT_BASE_URL above (oxts-nav, not navigate, is the sole owner of the actual GNSS state - see navigate/app.py's own "Aruco priority" comment)
 OXTSNAV_TIMEOUT_S = 0.5  # matches navigate/app.py's own OXTSNAV_TIMEOUT_S for the same calls
 
 app = Flask(__name__)

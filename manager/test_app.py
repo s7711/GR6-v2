@@ -26,13 +26,24 @@ class RecordingPost:
         return resp
 
 
+SERVICES = {"drive": {"port": 8005}, "manager": {"port": 8000}}
+MACHINES = {"amundsen": {"peer": "10.0.0.1", "browser": "amundsen"},
+            "hassel": {"peer": "10.0.0.2", "browser": "hassel"}}
+
+
+def fake_peer_url(name, scheme="http"):
+    return f"{scheme}://127.0.0.1:{SERVICES[name]['port']}"
+
+
 class PowerOffTestCase(unittest.TestCase):
     def setUp(self):
         self.client = app.app.test_client()
 
     def test_arms_drive_cutoff_then_shells_out_to_shutdown(self):
         post = RecordingPost()
-        with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
+        with patch.object(app, "services", return_value=SERVICES), \
+             patch.object(app, "peer_url", fake_peer_url), \
+             patch.object(app, "other_machines", return_value=[]), \
              patch.object(app.requests, "post", post), \
              patch.object(app.subprocess, "run") as run:
             run.return_value.returncode = 0
@@ -43,14 +54,54 @@ class PowerOffTestCase(unittest.TestCase):
         self.assertTrue(resp.get_json()["ok"])
         self.assertEqual(len(post.calls), 1)
         url, kwargs = post.calls[0]
-        self.assertEqual(url, "http://localhost:8005/power-off")
+        self.assertEqual(url, "http://127.0.0.1:8005/power-off")
         self.assertEqual(kwargs["json"], {"delay_s": app.POWER_OFF_DELAY_S})
         run.assert_called_once_with(["sudo", "shutdown", "-h", "now"], capture_output=True, text=True)
+
+    def test_asks_the_other_machines_to_shut_down_too(self):
+        # 2026-12-12: the cut takes hassel with it - each other machine's
+        # manager is asked to shut its own Pi down once the cut is armed.
+        post = RecordingPost()
+        with patch.object(app, "services", return_value=SERVICES), \
+             patch.object(app, "peer_url", fake_peer_url), \
+             patch.object(app, "machines", return_value=MACHINES), \
+             patch.object(app, "other_machines", return_value=["hassel"]), \
+             patch.object(app.requests, "post", post), \
+             patch.object(app.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stderr = ""
+            resp = self.client.post("/power-off")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([u for u, _ in post.calls],
+                         ["http://127.0.0.1:8005/power-off", "http://10.0.0.2:8000/shutdown"])
+        run.assert_called_once_with(["sudo", "shutdown", "-h", "now"], capture_output=True, text=True)
+
+    def test_shuts_down_even_if_another_machine_does_not_answer(self):
+        def post(url, **kwargs):
+            if "/shutdown" in url:
+                raise requests.exceptions.ConnectionError
+            return RecordingPost()(url, **kwargs)
+        with patch.object(app, "services", return_value=SERVICES), \
+             patch.object(app, "peer_url", fake_peer_url), \
+             patch.object(app, "machines", return_value=MACHINES), \
+             patch.object(app, "other_machines", return_value=["hassel"]), \
+             patch.object(app.requests, "post", post), \
+             patch.object(app.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stderr = ""
+            resp = self.client.post("/power-off")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("hassel didn't answer", resp.get_json()["reason"])
+        run.assert_called_once()
 
     def test_refuses_to_shut_down_if_drive_is_unreachable(self):
         # Changed 2026-11-28: shutting down anyway left the Pi halted
         # with the power still on - twice, silently.
-        with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
+        with patch.object(app, "services", return_value=SERVICES), \
+             patch.object(app, "peer_url", fake_peer_url), \
+             patch.object(app, "other_machines", return_value=[]), \
              patch.object(app.requests, "post", side_effect=requests.exceptions.ConnectionError), \
              patch.object(app.subprocess, "run") as run:
             resp = self.client.post("/power-off")
@@ -65,7 +116,9 @@ class PowerOffTestCase(unittest.TestCase):
             r = requests.Response()
             r.status_code = 500
             return r
-        with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
+        with patch.object(app, "services", return_value=SERVICES), \
+             patch.object(app, "peer_url", fake_peer_url), \
+             patch.object(app, "other_machines", return_value=[]), \
              patch.object(app.requests, "post", failing_post), \
              patch.object(app.subprocess, "run") as run:
             resp = self.client.post("/power-off")
@@ -74,7 +127,9 @@ class PowerOffTestCase(unittest.TestCase):
         run.assert_not_called()
 
     def test_reports_a_failed_shutdown_command(self):
-        with patch.object(app, "services", return_value={"drive": {"port": 8005}}), \
+        with patch.object(app, "services", return_value=SERVICES), \
+             patch.object(app, "peer_url", fake_peer_url), \
+             patch.object(app, "other_machines", return_value=[]), \
              patch.object(app.requests, "post", RecordingPost()), \
              patch.object(app.subprocess, "run") as run:
             run.return_value.returncode = 1

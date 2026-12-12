@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE))
 import capture_grid  # noqa: E402
 import common  # noqa: E402
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 PAGES_DIR = HERE / "templates" / "pages"
@@ -282,8 +283,8 @@ def api_overlay(kf):
 # --- Capture grid page: plan and save a vision capture job (capture_grid.py) ---
 _cfg = load_config()["services"]
 NAVIGATE_PATHS_DIR = HERE.parent / _cfg["navigate"]["paths_dir"]
-NAVIGATE_URL = f"http://localhost:{_cfg['navigate']['port']}"   # server-to-server, as aruco does
-JOBS_URL = f"http://localhost:{_cfg['jobs']['port']}"
+NAVIGATE_URL = peer_url("navigate")   # server-to-server, as aruco does
+JOBS_URL = peer_url("jobs")
 
 
 def boundary_names():

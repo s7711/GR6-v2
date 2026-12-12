@@ -15,6 +15,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.logs import log_summaries, use_persistent_cache  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
@@ -47,7 +48,7 @@ use_shared_static(app)
 
 cfg = load_config()
 service_cfg = cfg["services"]["viewer"]
-WHEELSPEED_BASE_URL = f"http://localhost:{cfg['services']['wheelspeed']['port']}"  # server-to-server, same convention as jobs/app.py's WATERBUTT_BASE_URL
+WHEELSPEED_BASE_URL = peer_url("wheelspeed")  # server-to-server, same convention as jobs/app.py's WATERBUTT_BASE_URL
 
 
 def discover_sources() -> dict:

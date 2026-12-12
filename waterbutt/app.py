@@ -23,6 +23,7 @@ from simple_websocket import Client as WsClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.queued_writer import QueuedWriter  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
@@ -63,7 +64,7 @@ LOGS_DIR = Path(__file__).resolve().parent / "data" / "logs"
 QC_HPR_CB = tuple(aruco_cfg["camera_extrinsics"]["hpr_cb"])
 QC_DXC_B = tuple(aruco_cfg["camera_extrinsics"]["d_xc_b"])
 QC_FUNNEL_OFFSET_C = tuple(cfg["waterbutt_funnel_offset_c"])  # camera -> funnel, in c - see config.yaml's comment
-ARUCO_WS_URL = f"ws://127.0.0.1:{aruco_cfg['port']}/ws/aruco"  # server-to-server, same machine — 127.0.0.1 not localhost: simple_websocket's raw client, unlike requests/curl, doesn't fall back from IPv6 ::1 to IPv4 on refusal
+ARUCO_WS_URL = peer_url("aruco", "ws") + "/ws/aruco"  # server-to-server - see shared/machines.py (127.0.0.1 when local, not localhost: simple_websocket's raw client doesn't fall back from IPv6 ::1 to IPv4)
 QC_RECONNECT_DELAY_S = 2.0
 
 # See level.py/waterbutt-prd.md's "Tank level estimate" - drive's own

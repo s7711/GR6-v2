@@ -21,8 +21,10 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.frame_ipc import FrameWriter  # noqa: E402
-from shared.stream_jpeg import encode_stream_jpeg  # noqa: E402
+from shared.feed_client import FeedClient  # noqa: E402
+from shared.stream_jpeg import encode_jpeg, encode_stream_jpeg  # noqa: E402
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 from bg_camera import (DEFAULT_AE_EXPOSURE_MODE, DEFAULT_EXPOSURE_VALUE, DEFAULT_GAIN_LOWER_BELOW_MS,  # noqa: E402
@@ -55,6 +57,10 @@ camera_settings = {"fps": camera_fps,
 cam = BgCamera(fps=camera_fps, **{k: v for k, v in camera_settings.items() if k != "fps"})
 camera_settings["analogue_gain_limits"] = list(cam.gain_limits)   # the sensor's range, as libcamera reports it
 writer = FrameWriter(service_cfg["camera_shm_name"], *RESOLUTION)
+# /ws/frames: GPS time for each frame, from this machine's own oxts-nav
+nav_client = FeedClient(cfg["services"]["oxts-nav"]["nav_feed_socket"], default={"connection": {}})
+nav_client.start()
+recorder_cfg = cfg["services"]["recorder"]   # /ws/frames sends frames as the recorder saves them
 calibration_session = CalibrationSession(cam)
 
 
@@ -142,7 +148,7 @@ def calibrate_abort():
 # button does. If aruco is stopped it stays stopped and reads the new
 # file when next started. See camera-prd.md ("Calibrations page").
 
-MANAGER_BASE_URL = f"http://localhost:{cfg['services']['manager']['port']}"  # server-to-server
+MANAGER_BASE_URL = peer_url("manager")  # server-to-server
 ARUCO_UNIT = cfg["services"]["aruco"]["unit"]
 MANAGER_TIMEOUT_S = 30  # a restart waits for aruco to stop; its frame loop can take a few seconds
 
@@ -240,6 +246,31 @@ register_pages(
         "calibrate": calibrate_context,
     },
 )
+
+
+@sock.route("/ws/frames")
+def ws_frames(ws):
+    """Frames for a service on another machine (vision on hassel, 2026-
+    12-12) - shared memory only reaches this machine. Pull: the client
+    sends any text when it's ready, and gets the next frame as two
+    messages, a JSON header then the JPEG, so frames are only encoded as
+    fast as they're used.
+
+    JPEG at the recorder's size and quality (shared/stream_jpeg.py's
+    encode_jpeg), so live vision sees what the maps were built from. The
+    capture time goes as GPS time (time.monotonic() + this machine's
+    oxts-nav timeOffset): the other machine's monotonic clock is
+    unrelated to ours, so it converts back with its own oxts-nav's
+    offset. gps_time is None until the xNAV has given us an offset."""
+    while ws.receive() is not None:
+        frame, timestamp, exposure_us, gain, sequence = cam.latest()
+        offset = nav_client.latest().get("connection", {}).get("timeOffset")
+        ws.send(json.dumps({"sequence": sequence,
+                            "gps_time": timestamp + offset if offset is not None else None,
+                            "exposure_us": exposure_us or 0, "gain": gain or 0.0,
+                            "width": frame.shape[1], "height": frame.shape[0]}))
+        ws.send(encode_jpeg(frame, recorder_cfg["frame_width"], recorder_cfg["frame_height"],
+                            recorder_cfg["jpeg_quality"]))
 
 
 @sock.route("/ws/camera")

@@ -22,6 +22,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import CONFIG_PATH, load_config  # noqa: E402
+from shared.machines import machines, peer_url, runs_here, this_machine  # noqa: E402 - see shared/machines.py
 from shared.sysstats import snapshot as sysstats_snapshot  # noqa: E402
 from shared.web import manager_url, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
@@ -56,6 +57,16 @@ def inject_manager_url():
 
 def services() -> dict:
     return load_config()["services"]
+
+
+def local_services() -> dict:
+    """The services this machine runs - the ones this manager controls
+    (shared/machines.py). The others are another machine's manager's."""
+    return {name: cfg for name, cfg in services().items() if runs_here(name)}
+
+
+def other_machines() -> list[str]:
+    return [m for m in machines() if m != this_machine()]
 
 
 def icon_path(name: str) -> str | None:
@@ -96,7 +107,7 @@ def home():
             {
                 "name": name,
                 "icon": icon_path(name),
-                "url": f"http://{browser_host}:{cfg['port']}/" if cfg.get("web_ui") else None,
+                "url": service_url(browser_host, name) + "/" if cfg.get("web_ui") else None,
             }
         )
     return render_template("home.html", tiles=tiles, current_slug="home")
@@ -105,9 +116,12 @@ def home():
 @app.route("/services")
 def services_page():
     rows = []
-    for name, cfg in services().items():
+    for name, cfg in local_services().items():
         rows.append({"name": name, "unit": cfg["unit"], "status": unit_status(cfg["unit"])})
-    return render_template("services.html", rows=rows, current_slug="services")
+    port = services()[MANAGER_SERVICE_NAME]["port"]
+    others = [{"name": m, "url": f"http://{machines()[m]['browser']}:{port}/services"} for m in other_machines()]
+    return render_template("services.html", rows=rows, machine=this_machine() if machines() else None,
+                           others=others, current_slug="services")
 
 
 @app.route("/icons/<name>/<filename>")
@@ -120,7 +134,7 @@ def icon(name, filename):
 
 @app.route("/services/<name>/<action>", methods=["POST"])
 def services_action(name, action):
-    cfg = services().get(name)
+    cfg = local_services().get(name)
     if cfg is None:
         abort(404)
     if action not in ALLOWED_ACTIONS:
@@ -143,11 +157,15 @@ def power_off():
     refuses to shut down at all and says why (changed 2026-11-28). A
     halted Pi with the 12V rail still latched on just sits there
     draining the battery, unreachable - which is how the button "failed"
-    twice that day, silently. Returns {"ok": bool, "reason": str}."""
-    drive_port = services()["drive"]["port"]
+    twice that day, silently. Returns {"ok": bool, "reason": str}.
+
+    Since hassel (2026-12-12) the cut takes every machine on the robot
+    with it, so once it's armed each other machine's manager is asked to
+    shut its own Pi down first (/shutdown) - best effort: the cut comes
+    regardless, and a machine that doesn't answer is named in the reply."""
     try:
         resp = requests.post(
-            f"http://localhost:{drive_port}/power-off", json={"delay_s": POWER_OFF_DELAY_S}, timeout=2.0
+            peer_url("drive") + "/power-off", json={"delay_s": POWER_OFF_DELAY_S}, timeout=2.0
         )
         resp.raise_for_status()
     except requests.exceptions.RequestException as e:
@@ -157,6 +175,14 @@ def power_off():
             "reason": "Couldn't reach drive to arm the power cut, so nothing was shut down. "
                       "Start drive and try again.",
         }), 503
+    unreached = []
+    port = services()[MANAGER_SERVICE_NAME]["port"]
+    for m in other_machines():
+        try:
+            requests.post(f"http://{machines()[m]['peer']}:{port}/shutdown", timeout=2.0).raise_for_status()
+        except requests.exceptions.RequestException as e:
+            logging.warning("[manager] Couldn't ask %s to shut down (%r)", m, e)
+            unreached.append(m)
     result = subprocess.run(["sudo", "shutdown", "-h", "now"], capture_output=True, text=True)
     if result.returncode != 0:
         logging.warning("[manager] shutdown command failed: %s", result.stderr.strip())
@@ -165,7 +191,19 @@ def power_off():
             "reason": "The power cut is armed (%ds), but the Pi's shutdown command failed: %s"
                       % (POWER_OFF_DELAY_S, result.stderr.strip() or "no error text"),
         }), 500
-    return jsonify({"ok": True, "reason": "Shutting down; the power cuts in %ds." % POWER_OFF_DELAY_S})
+    note = " %s didn't answer - it loses power without a clean shutdown." % ", ".join(unreached) if unreached else ""
+    return jsonify({"ok": True, "reason": "Shutting down; the power cuts in %ds.%s" % (POWER_OFF_DELAY_S, note)})
+
+
+@app.route("/shutdown", methods=["POST"])
+def shutdown():
+    """This Pi only, no power cut - another machine's power-off calls it
+    once the cut is armed (see power_off)."""
+    result = subprocess.run(["sudo", "shutdown", "-h", "now"], capture_output=True, text=True)
+    if result.returncode != 0:
+        logging.warning("[manager] shutdown command failed: %s", result.stderr.strip())
+        return jsonify({"ok": False, "reason": result.stderr.strip() or "no error text"}), 500
+    return jsonify({"ok": True})
 
 
 def read_journal(unit: str, lines: int) -> str:
@@ -179,7 +217,7 @@ def read_journal(unit: str, lines: int) -> str:
 
 @app.route("/services/<name>/journal")
 def journal_page(name):
-    cfg = services().get(name)
+    cfg = local_services().get(name)
     if cfg is None:
         abort(404)
     text = read_journal(cfg["unit"], JOURNAL_LINES)
@@ -214,7 +252,7 @@ def config_page():
 @sock.route("/ws/status")
 def ws_status(ws):
     while True:
-        statuses = {name: unit_status(cfg["unit"]) for name, cfg in services().items()}
+        statuses = {name: unit_status(cfg["unit"]) for name, cfg in local_services().items()}
         ws.send(json.dumps(statuses))
         time.sleep(STATUS_POLL_SECONDS)
 

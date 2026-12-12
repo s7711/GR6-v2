@@ -12,8 +12,22 @@ xnav_ip: 192.168.0.0  # placeholder — set to the real xNAV650 IP
 # raw camera frame. See waterbutt-prd.md's "QC marker" section.
 waterbutt_funnel_offset_c: [0.0, 0.0, 0.0]  # placeholder — measure the real offset
 
+# Machines on the robot - see shared/machines.py. peer: the wired address
+# services use to reach each other; browser: the name a browser uses. A
+# service runs on the first machine unless it says `machine:`; with a
+# list, the first named is the one others go to. Leave the whole section
+# out and everything runs on the one machine. Names must be hostnames.
+machines:
+  amundsen:
+    peer: <amundsen's wired address>
+    browser: amundsen
+  hassel:
+    peer: <hassel's wired address>
+    browser: hassel
+
 services:
   manager:
+    machine: [amundsen, hassel]
     unit: robot-manager.service
     host: 0.0.0.0
     port: 8000
@@ -26,6 +40,7 @@ services:
     web_ui: true
 
   oxts-nav:
+    machine: [amundsen, hassel]
     unit: robot-oxts-nav.service
     host: 0.0.0.0
     port: 8002
@@ -279,6 +294,7 @@ services:
     status_hz: 2
 
   vision:
+    machine: [hassel, amundsen]
     unit: robot-vision.service
     host: 0.0.0.0
     port: 8015

@@ -110,6 +110,35 @@ general-purpose sysadmin tool.
   nothing is hardcoded locally. Schema itself is not fixed by this document —
   left for the implementing service (or the manager) to propose.
 
+### Two machines (2026-12-12)
+- **hassel** (Pi 5) joined **amundsen** (Pi 4) on the robot's ethernet
+  switch, for the heavy compute: XFeat takes 69 ms a frame on hassel and
+  278 ms on amundsen. Both run the same repo; config.yaml's `machines:`
+  names them, and a service's `machine:` says where it runs (default the
+  first machine). `shared/machines.py` has the rules: peer calls go to
+  127.0.0.1 if this machine runs the service, else to the primary's wired
+  address; browser links go to the primary.
+- **What runs where:** the manager runs on both, each controlling its own
+  machine's units and linking to the other's. oxts-nav runs on both: NCOM
+  is broadcast, so each copy decodes it, which gives each machine its own
+  nav feed and monotonic-to-GPS `timeOffset`. Only amundsen's copy is ever
+  asked to command the xNAV (navigate calls its own machine's). vision
+  runs on hassel (installed on amundsen too, normally stopped). Everything
+  that needs the camera, Pico or USB stays on amundsen.
+- **Frames across machines:** shared memory doesn't cross machines, so the
+  camera's `/ws/frames` sends JPEG (the recorder's size and quality - what
+  the maps are built from) stamped with GPS time; the receiver converts
+  back with its own `timeOffset` (`shared/frame_remote.py`). Measured
+  frame age on arrival at hassel: 48-64 ms.
+- **Power-off** on either manager arms the Pico's cut, asks the other
+  machine's manager to shut down (`/shutdown`), then shuts itself down.
+- **hassel's install differs:** Raspberry Pi OS Trixie (Python 3.13), so
+  numpy 2 (no `numpy<2` pin - that's for picamera2, which hassel doesn't
+  have), OpenCV pinned to amundsen's 4.11.0.86, and the OxTS gad-sdk built
+  with its pybind11 submodule at v2.13.6. Vision's map origin comes from
+  the first recording's frames.jsonl (`common.ned_origin`), so hassel
+  needs a copy of that file.
+
 ### Debugging
 - Any service can be stopped (`systemctl stop robot-<service>`) and run
   directly under the VS Code debugger instead, while the rest keep running

@@ -15,16 +15,7 @@ ones have no such key, and their frames ARE swapped - see
 rb_swapped(meta).
 """
 
-import cv2
-
-
-def encode_jpeg(bgr, width: int, height: int, quality: int) -> bytes:
-    if bgr.shape[1] != width or bgr.shape[0] != height:
-        bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
-    if not ok:
-        raise ValueError("JPEG encode failed")
-    return buf.tobytes()
+from shared.stream_jpeg import encode_jpeg  # noqa: F401 - here until 2026-12-12; the camera's /ws/frames uses it too
 
 
 def frame_filename(gps_s, mono) -> str:

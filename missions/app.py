@@ -19,6 +19,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.queued_writer import QueuedWriter  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
@@ -43,7 +44,7 @@ jobs_cfg = cfg["services"]["jobs"]
 
 MISSIONS_DIR = Path(__file__).resolve().parent.parent / service_cfg["missions_dir"]
 LOGS_DIR = MISSIONS_DIR / "logs"
-JOBS_BASE_URL = f"http://localhost:{jobs_cfg['port']}"  # server-to-server, see navigate/app.py's own DRIVE_BASE_URL comment
+JOBS_BASE_URL = peer_url("jobs")  # server-to-server, see navigate/app.py's own DRIVE_BASE_URL comment
 
 app = Flask(__name__)
 use_shared_templates(app)

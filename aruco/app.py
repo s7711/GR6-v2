@@ -20,6 +20,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.frame_ipc import FrameReader  # noqa: E402
 from shared.stream_jpeg import encode_stream_jpeg  # noqa: E402
@@ -376,7 +377,7 @@ def _jpeg_for(frame):
 # Jog pad on the Bore-sight page ("Position the robot", for surveying the
 # markers): passed straight through to navigate, the same way jobs and
 # missions pass theirs - see navigate/jog_move.py.
-NAVIGATE_JOG_URL = f"http://localhost:{cfg['services']['navigate']['port']}"
+NAVIGATE_JOG_URL = peer_url("navigate")
 NAVIGATE_JOG_TIMEOUT_S = 2.0
 
 
@@ -553,11 +554,11 @@ boresight = BoresightService(
     dxc_b=dxc_b,
     camera_cal_fn=lambda: detection.load_calibration(CAMERA_CAL_FILE),
     paths_dir=Path(__file__).resolve().parent.parent / cfg["services"]["navigate"]["paths_dir"],
-    # Server-to-server on localhost, same convention jobs/app.py uses to
+    # Server-to-server (shared/machines.py), same convention jobs/app.py uses to
     # reach waterbutt — the bore-sight run drives the robot itself rather
     # than asking the operator to.
-    navigate_base_url=f"http://localhost:{cfg['services']['navigate']['port']}",
-    jobs_base_url=f"http://localhost:{cfg['services']['jobs']['port']}",
+    navigate_base_url=peer_url("navigate"),
+    jobs_base_url=peer_url("jobs"),
     max_detection_hz=service_cfg["max_detection_hz"],
 )
 

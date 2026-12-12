@@ -40,6 +40,8 @@ from localise import XFeatFrames, locate  # noqa: E402
 from ncomrx import machine_time_to_gps  # noqa: E402
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.frame_ipc import FrameReader  # noqa: E402
+from shared.frame_remote import RemoteFrameReader  # noqa: E402
+from shared.machines import peer_url, runs_here  # noqa: E402
 from shared.nav_buffer import NavBuffer  # noqa: E402
 from shared.rotating_jsonl_log import RotatingJsonlLog  # noqa: E402
 from xfeat_onnx import XFeatOnnx  # noqa: E402
@@ -75,6 +77,8 @@ class LiveVision:
     def __init__(self, cfg):
         services = cfg["services"]
         self.shm_name = services["camera"]["camera_shm_name"]
+        # Camera on another machine (vision on hassel): its /ws/frames - see shared/frame_remote.py
+        self.frames_url = None if runs_here("camera") else peer_url("camera", "ws") + "/ws/frames"
         self.hpr_ib = tuple(services["oxts-nav"]["hpr_ib"])
         self.lever_i = (common.coords.hpr_to_dcm(*self.hpr_ib) @ common.cfg_d_xc_b).tolist()
         self.nav_client = FeedClient(services["oxts-nav"]["nav_feed_socket"],
@@ -149,9 +153,10 @@ class LiveVision:
                 last_new = time.monotonic()
             if reader is None:
                 try:
-                    reader = FrameReader(self.shm_name)
+                    reader = (FrameReader(self.shm_name) if self.frames_url is None else
+                              RemoteFrameReader(self.frames_url, self._time_offset))
                     last_new = time.monotonic()
-                except FileNotFoundError:
+                except OSError:   # FileNotFoundError: no shared memory; ConnectionError: no remote camera
                     self._set(error="camera service not running")
                     time.sleep(2.0)
                     continue
@@ -171,6 +176,9 @@ class LiveVision:
                 self._one(read)
             except Exception:  # noqa: BLE001 - one bad frame mustn't end the loop
                 logging.exception("[vision live] frame failed")
+
+    def _time_offset(self):
+        return self.nav_client.latest().get("connection", {}).get("timeOffset")
 
     # --- one frame ---
 

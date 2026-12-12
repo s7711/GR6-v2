@@ -1,6 +1,8 @@
 {% extends "manager-base.html" %}
 {% block title %}GR6 Manager — Services{% endblock %}
 {% block content %}
+{% if machine %}<p class="text-body-secondary small">Services on <b>{{ machine }}</b>.
+  {% for o in others %}<a href="{{ o.url }}">{{ o.name }}'s services</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
 <table class="table align-middle">
   <thead>
     <tr>

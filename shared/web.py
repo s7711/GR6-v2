@@ -11,6 +11,7 @@ from flask import render_template
 from jinja2 import ChoiceLoader, FileSystemLoader
 
 from shared.config import load_config
+from shared.machines import browser_host_for
 
 SHARED_TEMPLATES = Path(__file__).resolve().parent / "web" / "templates"
 SHARED_STATIC = Path(__file__).resolve().parent / "web" / "static"
@@ -49,9 +50,14 @@ def manager_url(browser_host: str) -> str:
 def service_url(browser_host: str, service_name: str, scheme: str = "http") -> str:
     """Build a URL to another service's web UI, e.g. so a page's own JS can
     open a websocket straight to it (see aruco-prd.md — the Map page reads
-    oxts-nav's /ws/nav directly rather than having aruco re-publish it)."""
+    oxts-nav's /ws/nav directly rather than having aruco re-publish it).
+
+    The host is the service's primary machine (shared/machines.py): the
+    one the browser reached this page by if that's this machine, else the
+    other machine's browser name - so a page on hassel still finds drive
+    on amundsen."""
     port = load_config()["services"][service_name]["port"]
-    return f"{scheme}://{browser_host}:{port}"
+    return f"{scheme}://{browser_host_for(browser_host, service_name)}:{port}"
 
 
 def discover_pages(pages_dir: Path):

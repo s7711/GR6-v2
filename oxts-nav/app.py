@@ -27,6 +27,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 import ncomrx_thread  # noqa: E402
@@ -94,10 +95,10 @@ def send_xnav_command(message: str) -> None:
 
 
 aruco_cfg = cfg["services"]["aruco"]
-# 127.0.0.1, not localhost: simple_websocket's raw client, unlike
-# requests/curl, doesn't fall back from IPv6 ::1 to IPv4 on refusal -
-# see waterbutt/app.py's identical comment on its own aruco feed client.
-ARUCO_WS_URL = f"ws://127.0.0.1:{aruco_cfg['port']}/ws/aruco"
+# aruco's machine (amundsen): this machine's own copy at 127.0.0.1 if it has
+# one - see shared/machines.py. On hassel the feed is only watched; this
+# copy is never asked for aruco priority (navigate calls its own machine's).
+ARUCO_WS_URL = peer_url("aruco", "ws") + "/ws/aruco"
 gnss_controller = gnss_mode.GnssModeController(
     send_xnav_command, ARUCO_WS_URL, service_cfg["aruco_priority_timeout_s"]
 )

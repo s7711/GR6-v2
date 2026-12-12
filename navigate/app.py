@@ -20,6 +20,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
@@ -54,9 +55,9 @@ drive_cfg = cfg["services"]["drive"]
 oxtsnav_cfg = cfg["services"]["oxts-nav"]
 
 PATHS_DIR = Path(__file__).resolve().parent.parent / service_cfg["paths_dir"]
-DRIVE_BASE_URL = f"http://localhost:{drive_cfg['port']}"  # server-to-server, same machine — not a browser-facing URL, see shared/web.py's service_url for that case
-JOBS_BASE_URL = f"http://localhost:{cfg['services']['jobs']['port']}"  # only for the page's "Go to start" (proxied, no CORS)
-OXTSNAV_BASE_URL = f"http://localhost:{oxtsnav_cfg['port']}"  # same — see "Aruco priority" in navigate-prd.md
+DRIVE_BASE_URL = peer_url("drive")  # server-to-server (shared/machines.py) — not a browser-facing URL, see shared/web.py's service_url for that case
+JOBS_BASE_URL = peer_url("jobs")  # only for the page's "Go to start" (proxied, no CORS)
+OXTSNAV_BASE_URL = peer_url("oxts-nav")  # same — see "Aruco priority" in navigate-prd.md
 LOGS_DIR = PATHS_DIR / "logs"  # one retained file per run — see jobs'/missions' identical convention; viewed via the "viewer" service now, see viewer-prd.md
 
 # A separate, never-swept file (unlike LOGS_DIR's log_retention_days) - one

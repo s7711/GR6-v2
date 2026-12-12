@@ -26,6 +26,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.frame_ipc import FrameReader  # noqa: E402
 from shared.nav_buffer import NavBuffer  # noqa: E402
@@ -57,9 +58,9 @@ RECORDINGS_DIR = DATA_DIR / "recordings"
 RAW_NCOM_DIR = REPO_ROOT / "oxts-nav" / "data" / "raw-logs"
 CAMERA_CAL_DIR = REPO_ROOT / "camera" / "data"
 CAMERA_ACTIVE_CAL = REPO_ROOT / "shared" / "camera-cal.yaml"
-JOBS_STATUS_URL = f"http://127.0.0.1:{cfg['services']['jobs']['port']}/control/status"
-CAMERA_SETTINGS_URL = f"http://127.0.0.1:{camera_cfg['port']}/settings"
-MISSIONS_STATUS_URL = f"http://127.0.0.1:{cfg['services']['missions']['port']}/control/status"
+JOBS_STATUS_URL = peer_url("jobs") + "/control/status"
+CAMERA_SETTINGS_URL = peer_url("camera") + "/settings"
+MISSIONS_STATUS_URL = peer_url("missions") + "/control/status"
 
 TICK_HZ = 20                # drive's feed rate - every drive sample gets its row
 NAV_POLL_HZ = 50            # faster than the 20 Hz nav feed, so NavBuffer misses no sample

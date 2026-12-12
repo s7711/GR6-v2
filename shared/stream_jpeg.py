@@ -17,6 +17,7 @@ their accuracy is unaffected.
 
 import io
 
+import cv2
 from PIL import Image
 
 
@@ -30,3 +31,16 @@ def encode_stream_jpeg(frame_bgr, width: int, quality: int) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return buf.getvalue()
+
+
+def encode_jpeg(bgr, width: int, height: int, quality: int) -> bytes:
+    """Measurement frames, not the browser's: the recorder's saved frames
+    and the camera's /ws/frames (vision on another machine) - the same
+    scaling and encoder, so live vision sees what the maps were built
+    from. Was recorder/frames.py's until 2026-12-12."""
+    if bgr.shape[1] != width or bgr.shape[0] != height:
+        bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise ValueError("JPEG encode failed")
+    return buf.tobytes()
