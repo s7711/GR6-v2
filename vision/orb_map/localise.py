@@ -152,6 +152,8 @@ def main():
     ap.add_argument("--prior-offset", type=float, nargs=3, metavar=("N", "E", "YAW_DEG"), default=(0.0, 0.0, 0.0),
                     help="offset the INS pose used to pick candidate landmarks (a drifted INS); errors are still against the INS")
     ap.add_argument("--max-range", type=float, default=MAX_RANGE_M, help=f"ignore landmarks further than this (m, default {MAX_RANGE_M:g})")
+    ap.add_argument("--max-wz", type=float, default=bench.MAX_WZ,
+                    help=f"skip frames turning faster than this (deg/s, default {bench.MAX_WZ:g}; GAD replays keep turns)")
     ap.add_argument("--onnx", type=Path, help="XFeat through ONNX Runtime with this model (xfeat_onnx.py); its name goes into the output label")
     a = ap.parse_args()
     cv2.setNumThreads(1)
@@ -171,7 +173,7 @@ def main():
     names = {a.rec} if a.rec else (recordings_for_job(a.job) if a.job else None)
     if a.data:
         names = set(bench.DATASETS[a.data]["recordings"])
-    rows = bench.load_rows(names=names)
+    rows = bench.load_rows(names=names, max_wz=a.max_wz)
     if a.after:
         rows = [r for r in rows if r["rec"] >= a.after]
     if a.before:
@@ -260,7 +262,8 @@ def main():
         if p_fix is not None:
             rec.update(err_fixed=(p_fix - r["p_cam"]).tolist(), inliers_fixed=int(ok_fix.sum()))
         rng = np.linalg.norm(X[inl] - p_v, axis=1)
-        rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
+        hpr_v = bench.coords.dcm_to_hpr(R_Cn_v.T @ bench.coords.C_Cc @ bench.coords.hpr_to_dcm(*bench.cfg_hpr_cb))
+        rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), vision_hpr=[float(x) for x in hpr_v], err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
                    err_cam=(r["R_nC"].T @ err).tolist(),
                    median_range=float(np.median(rng)), landmarks=[int(mm[i][1]) for i in inl])
         out.append(rec)
@@ -295,6 +298,7 @@ def main():
         (f"_topk{a.top_k}" if use_xfeat and a.top_k != int(m["xfeat_top_k"]) else "") + \
         (f"_range{a.max_range:g}" if a.max_range != MAX_RANGE_M else "") + \
         (f"_gate{a.gate_px:g}+{a.gate_pos:g}m" if a.gate_px is not None else "") + \
+        (f"_wz{a.max_wz:g}" if a.max_wz != bench.MAX_WZ else "") + \
         ("_prior{:+g},{:+g},{:+g}".format(*a.prior_offset) if any(a.prior_offset) else "")
     stem = d / f"replay_{label}"
     with open(stem.with_suffix(".json"), "w") as f:

@@ -116,11 +116,12 @@ def blur_px(r):
     return w * r.get("exposure_us", 0) * 1e-6 * BLUR_F_PX
 
 
-def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None):
+def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None, max_wz=MAX_WZ):
     """Frames with nav and |Wz| <= MAX_WZ. NED origin = first frame of ALL
     recordings, so maps and replays share it. `names`: optional set of
     recording names to keep (origin still from all). `max_blur_px`: also
-    drop frames whose blur_px() is above it (mapping uses MAX_BLUR_PX)."""
+    drop frames whose blur_px() is above it (mapping uses MAX_BLUR_PX).
+    `max_wz`: yaw-rate limit, deg/s (default MAX_WZ)."""
     rows = []
     for d in sorted(Path(rec_dir).iterdir()):
         f = d / "frames.jsonl"
@@ -138,7 +139,7 @@ def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None):
             r["path"] = d / r["file"]
             rows.append(r)
     lat0, lon0 = rows[0]["nav"]["Lat"], rows[0]["nav"]["Lon"]
-    rows = [r for r in rows if abs(r["nav"].get("Wz", 0.0)) <= MAX_WZ and (names is None or r["rec"] in names)]
+    rows = [r for r in rows if abs(r["nav"].get("Wz", 0.0)) <= max_wz and (names is None or r["rec"] in names)]
     if max_blur_px is not None:
         rows = [r for r in rows if blur_px(r) <= max_blur_px]
     for r in rows:
