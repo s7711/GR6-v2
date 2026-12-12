@@ -1,0 +1,265 @@
+"""Live vision localisation: each new camera frame is located against a
+landmark map (orb_map/localise.py's locate(), the same code the replays
+use) and, when switched on, sent to the xNAV as GAD position + heading.
+
+Off until started (POST /api/live) - XFeat takes ~0.4 s of CPU per frame.
+Settings from the offline blended tests (vision-prd.md test 19): position
+sd 15 cm, scaled up as sd x LOW_INLIERS_REF / inliers when inliers are
+few; heading sd 10 deg; no roll/pitch (Ben: non-white attitude errors
+corrupt the accelerometer biases - same rule as aruco). A fix is not sent
+if it has fewer than MIN_SEND_INLIERS inliers or is further than GATE_SD
+of its own sd (and never more than GATE_M) from the INS's own position -
+the INS still has GNSS for now, so a big disagreement is a vision
+failure. 2026-12-12: with a fixed 2 m gate, three 0.6-1.5 m fixes (at
+0.15-0.3 m sd, 76-207 inliers) were sent and the xNAV took them - each
+pulled the INS off and showed up as a GNSS disagreement a second later. GAD streams 140 (position) and 141
+(heading) - the xNAV's mobile.cfg needs -gad_on140 and -gad_on141.
+
+The INS pose at the frame's exposure (NavBuffer, as the recorder) only
+picks the landmarks that should be in view; the pose itself is vision's.
+Every frame's result goes to data/logs/live/ (jsonl) for checking later.
+"""
+import logging
+import math
+import sys
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+import oxts_sdk
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "orb_map"))
+sys.path.insert(0, str(HERE.parent / "oxts-nav"))
+import common  # noqa: E402
+from localise import XFeatFrames, locate  # noqa: E402
+from ncomrx import machine_time_to_gps  # noqa: E402
+from shared.feed_client import FeedClient  # noqa: E402
+from shared.frame_ipc import FrameReader  # noqa: E402
+from shared.nav_buffer import NavBuffer  # noqa: E402
+from shared.rotating_jsonl_log import RotatingJsonlLog  # noqa: E402
+from xfeat_onnx import XFeatOnnx  # noqa: E402
+
+W, H = 640, 480
+ONNX_MODEL = common.DATA / "models" / "xfeat_640_int8.onnx"
+THREADS = 3                 # leaves a core for the other services
+POSITION_STREAM_ID = 140
+HEADING_STREAM_ID = 141
+POSITION_SD_M = 0.15
+LOW_INLIERS_REF = 150       # sd x max(1, this / inliers)
+HEADING_SD_DEG = 10.0  # 261212: vision heading read 2.4 deg below the INS from 261212 (0.3 deg on 261211), cause unknown - keep it loose
+ALIGNMENT_VAR = [0.01, 0.01, 0.01]   # hpr_ib is the configured mounting; camera mounting is calibrated
+LEVER_ARM_VAR = [1e-4, 1e-4, 1e-4]
+MIN_SEND_INLIERS = 30
+GATE_SD = 3.0               # don't send a fix further than this many of its own sd from the INS
+GATE_M = 2.0                # ...or than this, whatever its sd
+CAMERA_STALE_S = 5.0        # no new frame for this long: reattach (camera restarted) - as recorder/aruco
+NAV_POLL_HZ = 50            # as the recorder: faster than the nav feed, so NavBuffer misses nothing
+NAV_WAIT_S = 0.5            # a frame newer than the newest nav waits this long for nav to bracket it
+LOG_DIR = common.DATA / "logs" / "live"
+
+
+def _position_sd(inliers):
+    return POSITION_SD_M * max(1.0, LOW_INLIERS_REF / max(inliers, 1))
+
+
+def _position_var(inliers):
+    return _position_sd(inliers) ** 2
+
+
+class LiveVision:
+    def __init__(self, cfg):
+        services = cfg["services"]
+        self.shm_name = services["camera"]["camera_shm_name"]
+        self.hpr_ib = tuple(services["oxts-nav"]["hpr_ib"])
+        self.lever_i = (common.coords.hpr_to_dcm(*self.hpr_ib) @ common.cfg_d_xc_b).tolist()
+        self.nav_client = FeedClient(services["oxts-nav"]["nav_feed_socket"],
+                                     default={"nav": {}, "status": {}, "connection": {}})
+        self.nav_buffer = NavBuffer()
+        self.xnav_ip = cfg["xnav_ip"]
+        self._gad = None
+        self._lock = threading.Lock()
+        self._run = threading.Event()
+        self._send = False
+        self._map_name = None
+        self._map = None            # (P, Dm, K, D, xn_lim, top_k)
+        self._xfeat = None
+        self._origin = None
+        self._status = {"running": False, "sending": False, "map": None}
+        self._log = RotatingJsonlLog(LOG_DIR, 3600, 14)
+        self._started = False
+
+    # --- control ---
+
+    def start(self, map_dir, send):
+        """Run against map_dir; send GAD if `send`. Loads the map on change."""
+        map_dir = Path(map_dir)
+        with self._lock:
+            if self._map_name != map_dir.name:
+                m = np.load(map_dir / "map.npz")
+                if "xfeat_des" not in m.files:
+                    raise ValueError(f"{map_dir.name} is not an XFeat map")
+                K, D = common.map_lens(m)
+                top_k = int(m["xfeat_top_k"])
+                self._map = (m["points"], m["xfeat_des"].astype(np.float32), K, D,
+                             common.view_limits(K, D, W, H, 40), top_k)
+                if self._xfeat is None or self._xfeat.top_k != top_k:
+                    self._xfeat = XFeatOnnx(ONNX_MODEL, top_k, THREADS)
+                self._map_name = map_dir.name
+            if self._origin is None:
+                self._origin = common.ned_origin()
+            self._send = bool(send)
+            self._status.update(running=True, sending=self._send, map=self._map_name)
+        if not self._started:
+            self._started = True
+            self.nav_client.start()
+            self._log.start()
+            threading.Thread(target=self._nav_loop, daemon=True).start()
+            threading.Thread(target=self._frame_loop, daemon=True).start()
+        self._run.set()
+
+    def stop(self):
+        self._run.clear()
+        with self._lock:
+            self._send = False
+            self._status.update(running=False, sending=False)
+
+    def status(self):
+        with self._lock:
+            return dict(self._status)
+
+    # --- loops ---
+
+    def _nav_loop(self):
+        while True:
+            time.sleep(1.0 / NAV_POLL_HZ)
+            payload = self.nav_client.latest()
+            self.nav_buffer.add(payload.get("nav", {}), payload.get("status", {}),
+                                payload.get("connection", {}).get("timeOffset"))
+
+    def _frame_loop(self):
+        reader, last_seq, last_new = None, None, time.monotonic()
+        while True:
+            if not self._run.is_set():
+                self._run.wait()
+                last_new = time.monotonic()
+            if reader is None:
+                try:
+                    reader = FrameReader(self.shm_name)
+                    last_new = time.monotonic()
+                except FileNotFoundError:
+                    self._set(error="camera service not running")
+                    time.sleep(2.0)
+                    continue
+            read = reader.read()
+            if read is None or read["sequence"] == last_seq:
+                if time.monotonic() - last_new > CAMERA_STALE_S:
+                    logging.info("[vision live] No new camera frame for 5 s - reattaching")
+                    try:
+                        reader.close()
+                    except (BufferError, ValueError):
+                        pass
+                    reader = None
+                time.sleep(0.02)
+                continue
+            last_seq, last_new = read["sequence"], time.monotonic()
+            try:
+                self._one(read)
+            except Exception:  # noqa: BLE001 - one bad frame mustn't end the loop
+                logging.exception("[vision live] frame failed")
+
+    # --- one frame ---
+
+    def _nav_at(self, t):
+        deadline = time.monotonic() + NAV_WAIT_S
+        while True:
+            nav = self.nav_buffer.at(t)
+            if nav is not None or self.nav_buffer.newest() > t or time.monotonic() > deadline:
+                return nav
+            time.sleep(0.02)
+
+    def _one(self, read):
+        t0 = time.perf_counter()
+        t = read["timestamp"]
+        img = read["frame"]
+        if img.shape[:2] != (H, W):
+            img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)   # as the recorder's saved frames
+        nav = self._nav_at(t)
+        conn = self.nav_client.latest().get("connection", {})
+        gps = machine_time_to_gps(t, conn.get("timeOffset"))
+        rec = {"t": t, "gps": list(gps) if gps else None, "seq": read["sequence"], "ok": False, "sent": False}
+        if nav is None or gps is None:
+            rec["reason"] = "no nav" if nav is None else "no GPS time"
+            return self._finish(rec, t0)
+        with self._lock:
+            P, Dm, K, D, xn_lim, _ = self._map
+            xfeat, (lat0, lon0), send = self._xfeat, self._origin, self._send
+        p_ins, R_nC = common.camera_pose(nav, lat0, lon0)
+        kp, des = xfeat.detect_and_compute(img)
+        rec["features_ms"] = round(1000 * (time.perf_counter() - t0))
+        if des is None or len(kp) < 12:
+            rec["reason"] = "few features"
+            return self._finish(rec, t0)
+        res = locate(kp, P, K, D, xn_lim, p_ins, R_nC,
+                     lambda idx, uv, Xc: [(q, idx[j]) for q, j in XFeatFrames.match(des, Dm[idx])], W=W, H=H)
+        rec.update({k: res[k] for k in ("candidates", "matches", "inliers") if k in res})
+        if not res["ok"]:
+            rec["reason"] = "no pose"
+            return self._finish(rec, t0)
+        p = res["p"]
+        d = p - p_ins
+        rec.update(ok=True, ned=p.round(4).tolist(), hpr=[round(x, 3) for x in res["hpr"]],
+                   ins_ned=p_ins.round(4).tolist(), ins_hpr=[nav["Heading"], nav["Pitch"], nav["Roll"]],
+                   d_horiz=round(float(math.hypot(d[0], d[1])), 4),
+                   d_heading=round(float((res["hpr"][0] - nav["Heading"] + 180) % 360 - 180), 3))
+        if res["inliers"] < MIN_SEND_INLIERS:
+            rec["reason"] = "few inliers"
+        elif rec["d_horiz"] > min(GATE_M, GATE_SD * _position_sd(res["inliers"])):
+            rec["reason"] = "far from INS"
+        elif send:
+            self._send_gad(p, res["hpr"][0], res["inliers"], gps, lat0, lon0)
+            rec["sent"] = True
+            rec["sd"] = round(_position_sd(res["inliers"]), 3)
+        return self._finish(rec, t0)
+
+    def _send_gad(self, p, heading, inliers, gps, lat0, lon0):
+        if self._gad is None:
+            self._gad = oxts_sdk.GadHandler()
+            self._gad.set_encoder_to_bin()
+            self._gad.set_output_mode_to_udp(self.xnav_ip)
+        lat, lon, alt = common.ned_to_geodetic(p, lat0, lon0)
+        v = _position_var(inliers)
+        gp = oxts_sdk.GadPosition(POSITION_STREAM_ID)
+        gp.pos_geodetic = [math.degrees(lat), math.degrees(lon), alt]
+        gp.pos_geodetic_var = [v, v, v, 0.0, 0.0, 0.0]
+        gp.time_gps = [int(gps[0]), float(gps[1])]
+        gp.aiding_lever_arm_fixed = self.lever_i
+        gp.aiding_lever_arm_var = LEVER_ARM_VAR
+        self._gad.send_packet(gp)
+        gh = oxts_sdk.GadHeading(HEADING_STREAM_ID)
+        gh.heading = heading % 360.0
+        gh.heading_var = HEADING_SD_DEG ** 2
+        gh.time_gps = [int(gps[0]), float(gps[1])]
+        gh.aiding_alignment_fixed = list(self.hpr_ib)
+        gh.aiding_alignment_var = ALIGNMENT_VAR
+        self._gad.send_packet(gh)
+
+    def _finish(self, rec, t0):
+        rec["ms"] = round(1000 * (time.perf_counter() - t0))
+        self._log.append(rec)
+        with self._lock:
+            s = self._status
+            s["frames"] = s.get("frames", 0) + 1
+            s["solved"] = s.get("solved", 0) + int(rec["ok"])
+            s["sent_count"] = s.get("sent_count", 0) + int(rec["sent"])
+            s["last"] = {k: rec.get(k) for k in ("ok", "sent", "reason", "inliers", "candidates", "d_horiz", "d_heading", "ms", "sd")}
+            s["last_time"] = time.time()
+            s.pop("error", None)
+
+    def _set(self, **kw):
+        with self._lock:
+            self._status.update(kw)

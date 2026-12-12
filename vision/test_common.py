@@ -1,3 +1,4 @@
+import math
 import unittest
 
 import cv2
@@ -32,3 +33,14 @@ class ViewConeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeodeticTest(unittest.TestCase):
+    def test_ned_round_trip(self):
+        lat0, lon0 = math.radians(52.0), math.radians(-1.5)
+        p = np.array([12.3, -4.5, -100.0])
+        lat, lon, alt = common.ned_to_geodetic(p, lat0, lon0)
+        nav = {"Lat": lat, "Lon": lon, "Alt": alt, "Heading": 0.0, "Pitch": 0.0, "Roll": 0.0}
+        p_cam, _ = common.camera_pose(nav, lat0, lon0)
+        lever = common.coords.hpr_to_dcm(0.0, 0.0, 0.0) @ common.cfg_d_xc_b
+        np.testing.assert_allclose(p_cam - lever, p, atol=1e-9)

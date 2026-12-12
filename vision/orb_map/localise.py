@@ -133,6 +133,57 @@ def position_only(X, xn, R_nC, F, rng=np.random.default_rng(0), iters=200, tol_p
     return (solve(ok), ok) if ok.sum() >= MIN_INLIERS else (None, None)
 
 
+def locate(kp, P, K, D, xn_lim, p_prior, R_nC_prior, match_fn, max_range=MAX_RANGE_M, W=640, H=480):
+    """One frame's camera pose from its features, by vision alone. The prior
+    (camera position, R_nC) only picks the landmarks that should be in
+    view; match_fn(idx, uv, Xc) pairs features with them ((feature, landmark
+    index) pairs); PnP RANSAC with no initial guess, then LM refinement on
+    the inliers. Shared by the replay below and the live loop (live.py).
+    Returns a dict: candidates, matches, t_match/t_pose (s), and when solved
+    ok=True with inliers, p (camera position, map NED), R_Cn, hpr (vehicle
+    heading/pitch/roll, deg - camera mounting from common.cfg_hpr_cb), and
+    X/xn/inl (matched landmarks, normalised image points, inlier indices)."""
+    t1 = time.perf_counter()
+    res = {"ok": False}
+    R_Cn = R_nC_prior.T
+    Xc = (P - p_prior) @ R_Cn.T
+    front = bench.in_view_cone(Xc, xn_lim) & (np.linalg.norm(Xc, axis=1) < max_range)   # also skips ~60% of projectPoints
+    uv = np.full((len(P), 2), -1e9)
+    if front.any():
+        uv[front] = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
+    vis = front & (uv[:, 0] > -VIEW_MARGIN_PX) & (uv[:, 0] < W + VIEW_MARGIN_PX) & (uv[:, 1] > -VIEW_MARGIN_PX) & (uv[:, 1] < H + VIEW_MARGIN_PX)
+    idx = np.where(vis)[0]
+    res["candidates"] = int(len(idx))
+    if len(idx) < MIN_INLIERS:
+        return res
+    mm = match_fn(idx, uv, Xc)
+    t2 = time.perf_counter()
+    res.update(matches=len(mm), t_match=t2 - t1)
+    if len(mm) < MIN_INLIERS:
+        return res
+    pts2 = kp[[q for q, _ in mm]].astype(np.float32)
+    xn = bench.normalised(pts2, K, D)
+    X = P[[p for _, p in mm]].astype(np.float64)
+    try:
+        ok, rvec, tvec, inl = cv2.solvePnPRansac(X, xn.astype(np.float64), np.eye(3), None,
+                                                 reprojectionError=RANSAC_PX / K[0, 0], iterationsCount=500,
+                                                 confidence=0.999, flags=cv2.SOLVEPNP_AP3P)
+    except cv2.error:
+        ok, inl = False, None
+    res["t_pose"] = time.perf_counter() - t2
+    if not ok or inl is None or len(inl) < MIN_INLIERS:
+        res["inliers"] = 0 if inl is None else int(len(inl))
+        return res
+    inl = inl.ravel()
+    rvec, tvec = cv2.solvePnPRefineLM(X[inl], xn[inl].astype(np.float64), np.eye(3), None, rvec, tvec)
+    R_Cn_v = cv2.Rodrigues(rvec)[0]
+    p_v = -R_Cn_v.T @ tvec.ravel()
+    hpr = bench.coords.dcm_to_hpr(R_Cn_v.T @ bench.coords.C_Cc @ bench.coords.hpr_to_dcm(*bench.cfg_hpr_cb))
+    res.update(ok=True, inliers=int(len(inl)), p=p_v, R_Cn=R_Cn_v, hpr=[float(x) for x in hpr],
+               X=X, xn=xn.astype(np.float64), inl=inl, mm=mm, t_pose=time.perf_counter() - t2)
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("map")
@@ -213,48 +264,32 @@ def main():
         rec = {"rec": r["rec"], "gps_s": r["gps_s"], "ins": r["p_cam"].tolist(), "ok": False}
         if des is None or len(kp) < MIN_INLIERS:
             out.append(rec); continue
-        R_Cn = (r["R_nC"] if not yaw_off else Rz_off @ r["R_nC"]).T
-        Xc = (P - (r["p_cam"] + p_off)) @ R_Cn.T
-        front = bench.in_view_cone(Xc, xn_lim) & (np.linalg.norm(Xc, axis=1) < a.max_range)   # also skips ~60% of projectPoints
-        uv = np.full((len(P), 2), -1e9)
-        if front.any():
-            uv[front] = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
-        vis = front & (uv[:, 0] > -VIEW_MARGIN_PX) & (uv[:, 0] < W + VIEW_MARGIN_PX) & (uv[:, 1] > -VIEW_MARGIN_PX) & (uv[:, 1] < H + VIEW_MARGIN_PX)
-        idx = np.where(vis)[0]
-        rec["candidates"] = int(len(idx))
-        if len(idx) < MIN_INLIERS:
-            out.append(rec); continue
+        R_nC_prior = r["R_nC"] if not yaw_off else Rz_off @ r["R_nC"]
         if use_xfeat and a.gate_px is not None:
-            radius = a.gate_px + K[0, 0] * a.gate_pos / Xc[idx, 2]
-            mm = [(q, idx[j]) for q, j in XFeatFrames.match_gated(kp, des, uv[idx], radius, Dm[idx])]
+            def match_fn(idx, uv, Xc):
+                radius = a.gate_px + K[0, 0] * a.gate_pos / Xc[idx, 2]
+                return [(q, idx[j]) for q, j in XFeatFrames.match_gated(kp, des, uv[idx], radius, Dm[idx])]
         elif use_xfeat:
-            mm = [(q, idx[j]) for q, j in XFeatFrames.match(des, Dm[idx])]
+            def match_fn(idx, uv, Xc):
+                return [(q, idx[j]) for q, j in XFeatFrames.match(des, Dm[idx])]
         else:
-            knn = bf.knnMatch(des, Dm[idx], k=2)
-            mm = [(x[0].queryIdx, idx[x[0].trainIdx]) for x in knn if len(x) == 2 and x[0].distance < RATIO * x[1].distance]
-        t2 = time.perf_counter()
-        t_stage["matching"].append(t2 - t1)
-        rec["matches"] = len(mm)
-        if len(mm) < MIN_INLIERS:
+            def match_fn(idx, uv, Xc):
+                knn = bf.knnMatch(des, Dm[idx], k=2)
+                return [(x[0].queryIdx, idx[x[0].trainIdx]) for x in knn if len(x) == 2 and x[0].distance < RATIO * x[1].distance]
+        res = locate(kp, P, K, D, xn_lim, r["p_cam"] + p_off, R_nC_prior, match_fn, a.max_range, W, H)
+        for k in ("candidates", "matches"):
+            if k in res:
+                rec[k] = res[k]
+        if "t_match" in res:
+            t_stage["matching"].append(res["t_match"])
+        if "t_pose" in res:
+            t_all.append(time.perf_counter() - t0)
+            t_stage["pose"].append(res["t_pose"])
+        if not res["ok"]:
+            if "inliers" in res:
+                rec["inliers"] = res["inliers"]
             out.append(rec); continue
-        pts2 = kp[[q for q, _ in mm]].astype(np.float32)
-        xn = bench.normalised(pts2, K, D)
-        X = P[[p for _, p in mm]].astype(np.float64)
-        try:
-            ok, rvec, tvec, inl = cv2.solvePnPRansac(X, xn.astype(np.float64), np.eye(3), None,
-                                                     reprojectionError=RANSAC_PX / F, iterationsCount=500,
-                                                     confidence=0.999, flags=cv2.SOLVEPNP_AP3P)
-        except cv2.error:
-            ok, inl = False, None
-        t_all.append(time.perf_counter() - t0)
-        t_stage["pose"].append(time.perf_counter() - t2)
-        if not ok or inl is None or len(inl) < MIN_INLIERS:
-            rec["inliers"] = 0 if inl is None else int(len(inl))
-            out.append(rec); continue
-        inl = inl.ravel()
-        rvec, tvec = cv2.solvePnPRefineLM(X[inl], xn[inl].astype(np.float64), np.eye(3), None, rvec, tvec)
-        R_Cn_v = cv2.Rodrigues(rvec)[0]
-        p_v = -R_Cn_v.T @ tvec.ravel()
+        X, xn, inl, R_Cn_v, p_v = res["X"], res["xn"], res["inl"], res["R_Cn"], res["p"]
         dR = R_Cn_v.T @ r["R_nC"].T
         rv = np.degrees(cv2.Rodrigues(dR)[0].ravel())
         err = p_v - r["p_cam"]
@@ -262,10 +297,9 @@ def main():
         if p_fix is not None:
             rec.update(err_fixed=(p_fix - r["p_cam"]).tolist(), inliers_fixed=int(ok_fix.sum()))
         rng = np.linalg.norm(X[inl] - p_v, axis=1)
-        hpr_v = bench.coords.dcm_to_hpr(R_Cn_v.T @ bench.coords.C_Cc @ bench.coords.hpr_to_dcm(*bench.cfg_hpr_cb))
-        rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), vision_hpr=[float(x) for x in hpr_v], err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
+        rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), vision_hpr=res["hpr"], err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
                    err_cam=(r["R_nC"].T @ err).tolist(),
-                   median_range=float(np.median(rng)), landmarks=[int(mm[i][1]) for i in inl])
+                   median_range=float(np.median(rng)), landmarks=[int(res["mm"][i][1]) for i in inl])
         out.append(rec)
 
     ok = [o for o in out if o["ok"]]

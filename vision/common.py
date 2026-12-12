@@ -139,17 +139,43 @@ def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None, max_wz=MAX_WZ):
             r["idx"] = i
             r["path"] = d / r["file"]
             rows.append(r)
-    lat0, lon0 = rows[0]["nav"]["Lat"], rows[0]["nav"]["Lon"]
+    lat0, lon0 = rows[0]["nav"]["Lat"], rows[0]["nav"]["Lon"]   # = ned_origin(rec_dir)
     rows = [r for r in rows if abs(r["nav"].get("Wz", 0.0)) <= max_wz and (names is None or r["rec"] in names)]
     if max_blur_px is not None:
         rows = [r for r in rows if blur_px(r) <= max_blur_px]
     for r in rows:
-        n = r["nav"]
-        C_nb = coords.hpr_to_dcm(n["Heading"], n["Pitch"], n["Roll"])
-        p_nav = np.array([(n["Lat"] - lat0) * R_EARTH, (n["Lon"] - lon0) * R_EARTH * math.cos(lat0), -n["Alt"]])
-        r["p_cam"] = p_nav + C_nb @ cfg_d_xc_b
-        r["R_nC"] = C_nb @ coords.hpr_to_dcm(*cfg_hpr_cb).T @ coords.C_Cc.T
+        r["p_cam"], r["R_nC"] = camera_pose(r["nav"], lat0, lon0)
     return rows
+
+
+def ned_origin(rec_dir=RECORDINGS):
+    """(lat0, lon0), radians: the first frame with nav of all recordings -
+    the origin every map and replay shares (see load_rows)."""
+    for d in sorted(Path(rec_dir).iterdir()):
+        f = d / "frames.jsonl"
+        if not f.exists():
+            continue
+        for line in f.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if r.get("nav") is not None:
+                return r["nav"]["Lat"], r["nav"]["Lon"]
+    raise FileNotFoundError(f"no frame with nav under {rec_dir}")
+
+
+def camera_pose(nav, lat0, lon0):
+    """Camera position (map NED, flat earth from the origin) and R_nC from
+    an INS nav (Lat/Lon radians, Alt, Heading/Pitch/Roll degrees)."""
+    C_nb = coords.hpr_to_dcm(nav["Heading"], nav["Pitch"], nav["Roll"])
+    p_nav = np.array([(nav["Lat"] - lat0) * R_EARTH, (nav["Lon"] - lon0) * R_EARTH * math.cos(lat0), -nav["Alt"]])
+    return p_nav + C_nb @ cfg_d_xc_b, C_nb @ coords.hpr_to_dcm(*cfg_hpr_cb).T @ coords.C_Cc.T
+
+
+def ned_to_geodetic(p, lat0, lon0):
+    """Inverse of camera_pose's position: (lat, lon) radians and Alt (m)."""
+    return lat0 + p[0] / R_EARTH, lon0 + p[1] / (R_EARTH * math.cos(lat0)), -p[2]
 
 
 def normalised(pts, K, D):

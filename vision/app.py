@@ -362,6 +362,45 @@ register_pages(app, PAGES_DIR, index_slug="map", context_providers={
     "capture": lambda: {"boundaries": boundary_names(), "steps_deg": capture_grid.STEPS_DEG}})
 
 
+
+# --- Live localisation -> GAD (live.py): off until started ---
+LIVE_DEFAULT_MAP = "grid1_c4p2fns2-xfeat1024_sfm"
+_live = None
+
+
+def _live_obj():
+    global _live
+    with _lock:
+        if _live is None:
+            import live
+            _live = live.LiveVision(load_config())
+        return _live
+
+
+@app.get("/api/live")
+def api_live():
+    return jsonify(_live.status() if _live is not None else {"running": False, "sending": False, "map": None})
+
+
+@app.post("/api/live")
+def api_live_set():
+    """{"run": bool, "send": bool, "map": name} - run localises every frame;
+    send also sends GAD to the xNAV (needs run)."""
+    body = request.get_json(silent=True) or {}
+    lv = _live_obj()
+    if not body.get("run", True):
+        lv.stop()
+        return jsonify(lv.status())
+    name = body.get("map") or LIVE_DEFAULT_MAP
+    d = MAPS / name
+    if not (d / "map.npz").exists():
+        abort(404)
+    try:
+        lv.start(d, bool(body.get("send", False)))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(lv.status())
+
 if __name__ == "__main__":
     cfg = load_config()["services"]["vision"]
     app.run(host=cfg["host"], port=cfg["port"], threaded=True)
