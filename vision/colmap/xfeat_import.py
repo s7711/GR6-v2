@@ -70,8 +70,12 @@ def main():
             con.close()
         shutil.copy(src / "database.db", db)
         con = sqlite3.connect(str(db))
+        con.execute("PRAGMA journal_mode=OFF")   # a big SIFT database: no rollback copy (disk filled on grid37)
         for t in ("keypoints", "descriptors", "matches", "two_view_geometries"):
             con.execute(f"DELETE FROM {t}")
+        con.commit()
+        con.execute("VACUUM")                    # shrink to cameras + images
+        con.execute("PRAGMA journal_mode=DELETE")
     con.execute("DELETE FROM matches"); con.execute("DELETE FROM two_view_geometries")
     ids = dict(con.execute("SELECT name, image_id FROM images").fetchall())
 

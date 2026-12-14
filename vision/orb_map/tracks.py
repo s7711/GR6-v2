@@ -136,17 +136,21 @@ def main():
     ap.add_argument("--job")
     ap.add_argument("--orb-scale", type=float, default=1.0, help="shrink frames before ORB (0.5: 320x240)")
     ap.add_argument("--fast-threshold", type=int, default=bench.ORB_FAST, help="ORB's FAST corner threshold")
+    ap.add_argument("--quality", action="store_true",
+                    help="only frames with a good real-time INS and enough light (common.good_frame)")
     a = ap.parse_args()
     cv2.setNumThreads(1)
 
     K, D = bench.load_cal(0.5)
     F = K[0, 0]
     names = recordings_for_job(a.job) if a.job else None
+    windows = None
     if a.data:
         names = set(bench.DATASETS[a.data]["recordings"]) & (names if names is not None else set(bench.DATASETS[a.data]["recordings"]))
+        windows = bench.DATASETS[a.data].get("windows")
     # turning frames allowed (2026-12-12): with short exposures the blur limit is
     # what matters, and rolling shutter was negligible (test 17)
-    rows = bench.load_rows(names=names, max_blur_px=bench.MAX_BLUR_PX, max_wz=float("inf"))
+    rows = bench.load_rows(names=names, max_blur_px=bench.MAX_BLUR_PX, max_wz=float("inf"), windows=windows, quality=a.quality)
     if a.before:
         rows = [r for r in rows if r["rec"] < a.before]
     if a.after:

@@ -45,8 +45,23 @@ DATASETS = {
                       "xNAV reset before it after it went wrong at ~12:50 and Ben says it wasn't happy again during "
                       "this run - check the INS accuracy before trusting any of it; stall cutoff twice at step 101 "
                       "(left wheel), resumed, finished"},
+    # 2026-12-13 overcast, grid5/6's plan. 261213_093305 starts with the GNSS-off (vision GAD) run,
+    # so only from the GNSS-only grid's start (09:48:33); the stall at step 101 split it into 100538/100649.
+    "grid7": {"recordings": ["261213_093305", "261213_100538", "261213_100649"],
+              "windows": {"261213_093305": [1481190531.5, None]},
+              "note": "Vision grid Stables large map boundary, GNSS only (vision GAD off), 2026-12-13 overcast, flat light; "
+                      "camera gain stepping 8/12, exposures ~3 ms; stall cutoff at step 101 (left wheel, as grid6), resumed"},
 }
-MAX_WZ = 5.0          # deg/s - beyond this a 30 ms exposure smears; replay default
+# Combined data sets for maps of the large area (Ben, 2026-12-13): only use with
+# quality=True (tracks.py --quality), so frames with a doubtful INS or poor light stay out.
+DATASETS["grid37"] = {"recordings": DATASETS["grid3"]["recordings"] + DATASETS["grid7"]["recordings"],
+                       "windows": DATASETS["grid7"]["windows"], "note": "grid3 (12-10) and grid7 (12-13)"}
+# Frame quality for mapping (quality=True): the real-time INS had to be good - the frames carry the
+# xNAV's own accuracy - and the light not too poor. Exposure x analogue gain (ms): grid1/2/3/5/6/7
+# are under ~60 at their 95th percentile, grid4's dusk 487, 12-12's fading afternoon 386.
+MAX_INS_ACC_M = 0.03           # NorthAcc and EastAcc
+MAX_EXPOSURE_GAIN = 60.0       # exposure_us / 1000 x gain
+MAX_WZ = 5.0         # deg/s - beyond this a 30 ms exposure smears; replay default
                       # only - mapping (tracks.py) uses the blur limit instead
 # Rotation blur (Ben, 2026-12-10: dim light, ~28 ms exposures, about half the
 # frames visibly smeared): |INS angular rate| x exposure x focal length, in
@@ -117,12 +132,24 @@ def blur_px(r):
     return w * r.get("exposure_us", 0) * 1e-6 * BLUR_F_PX
 
 
-def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None, max_wz=MAX_WZ):
+def good_frame(r):
+    """Mapping frame quality (see MAX_INS_ACC_M): INS locked, GNSS in use
+    (not disabled for a vision-only run), its own horizontal accuracy within
+    MAX_INS_ACC_M, and exposure x gain within MAX_EXPOSURE_GAIN."""
+    n = r["nav"]
+    return (n.get("InsNavMode") == 4 and n.get("GnssPosMode", 0) != 0
+            and max(n.get("NorthAcc", 9.0), n.get("EastAcc", 9.0)) <= MAX_INS_ACC_M
+            and r.get("exposure_us", 1e9) / 1000 * r.get("gain", 1.0) <= MAX_EXPOSURE_GAIN)
+
+
+def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None, max_wz=MAX_WZ, windows=None, quality=False):
     """Frames with nav and |Wz| <= MAX_WZ. NED origin = first frame of ALL
     recordings, so maps and replays share it. `names`: optional set of
     recording names to keep (origin still from all). `max_blur_px`: also
     drop frames whose blur_px() is above it (mapping uses MAX_BLUR_PX).
-    `max_wz`: yaw-rate limit, deg/s (default MAX_WZ)."""
+    `max_wz`: yaw-rate limit, deg/s (default MAX_WZ). `windows`: optional
+    {recording: [gps_s from or None, to or None]} - only those frames of it
+    (a data set's "windows"). `quality`: only good_frame()s."""
     rows = []
     for d in sorted(Path(rec_dir).iterdir()):
         f = d / "frames.jsonl"
@@ -141,6 +168,13 @@ def load_rows(rec_dir=RECORDINGS, names=None, max_blur_px=None, max_wz=MAX_WZ):
             rows.append(r)
     lat0, lon0 = rows[0]["nav"]["Lat"], rows[0]["nav"]["Lon"]   # = ned_origin(rec_dir)
     rows = [r for r in rows if abs(r["nav"].get("Wz", 0.0)) <= max_wz and (names is None or r["rec"] in names)]
+    if windows:
+        def inside(r):
+            lo, hi = windows.get(r["rec"], (None, None))
+            return (lo is None or r["gps_s"] >= lo) and (hi is None or r["gps_s"] <= hi)
+        rows = [r for r in rows if inside(r)]
+    if quality:
+        rows = [r for r in rows if good_frame(r)]
     if max_blur_px is not None:
         rows = [r for r in rows if blur_px(r) <= max_blur_px]
     for r in rows:
