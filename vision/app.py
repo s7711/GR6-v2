@@ -365,7 +365,7 @@ register_pages(app, PAGES_DIR, index_slug="map", context_providers={
 
 
 # --- Live localisation -> GAD (live.py): off until started ---
-LIVE_DEFAULT_MAP = "grid1_c4p2fns2-xfeat1024_sfm"
+LIVE_DEFAULT_MAP = "area1_colmap4p2fs2-xfeat1024_sfm"   # grid3 + grid7, 2026-12-14 (was grid1_c4p2fns2)
 _live = None
 
 

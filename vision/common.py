@@ -52,10 +52,12 @@ DATASETS = {
               "note": "Vision grid Stables large map boundary, GNSS only (vision GAD off), 2026-12-13 overcast, flat light; "
                       "camera gain stepping 8/12, exposures ~3 ms; stall cutoff at step 101 (left wheel, as grid6), resumed"},
 }
-# Combined data sets for maps of the large area (Ben, 2026-12-13): only use with
-# quality=True (tracks.py --quality), so frames with a doubtful INS or poor light stay out.
-DATASETS["grid37"] = {"recordings": DATASETS["grid3"]["recordings"] + DATASETS["grid7"]["recordings"],
-                       "windows": DATASETS["grid7"]["windows"], "note": "grid3 (12-10) and grid7 (12-13)"}
+# Combined data sets for maps of the large area (Ben, 2026-12-13): areaN, see glossary.md.
+# Only use with quality=True (tracks.py --quality), so frames with a doubtful INS or poor
+# light stay out.
+DATASETS["area1"] = {"recordings": DATASETS["grid3"]["recordings"] + DATASETS["grid7"]["recordings"],
+                      "windows": DATASETS["grid7"]["windows"],
+                      "note": "grid3 (12-10) and grid7 (12-13); built and scored as grid37 until 2026-12-14"}
 # Frame quality for mapping (quality=True): the real-time INS had to be good - the frames carry the
 # xNAV's own accuracy - and the light not too poor. Exposure x analogue gain (ms): grid1/2/3/5/6/7
 # are under ~60 at their 95th percentile, grid4's dusk 487, 12-12's fading afternoon 386.
