@@ -335,9 +335,10 @@ def main():
         (f"_wz{a.max_wz:g}" if a.max_wz != bench.MAX_WZ else "") + \
         ("_prior{:+g},{:+g},{:+g}".format(*a.prior_offset) if any(a.prior_offset) else "")
     stem = d / f"replay_{label}"
-    with open(stem.with_suffix(".json"), "w") as f:
+    # not with_suffix: labels hold dots (sigma0.1, gate20+0.3m) and it would cut the name there
+    with open(f"{stem}.json", "w") as f:
         json.dump(out, f)
-    plot(out, stem.with_suffix(".png"))
+    plot(out, f"{stem}.png")
     summary = {"replay": label, "frames": len(out), "solved": len(ok), "landmarks_used": int(len(P)),
                "ms_per_frame_median": round(1000 * float(np.median(t_all))), "ms_per_stage_median": ms}
     if len(ok):

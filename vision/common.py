@@ -51,6 +51,15 @@ DATASETS = {
               "windows": {"261213_093305": [1481190531.5, None]},
               "note": "Vision grid Stables large map boundary, GNSS only (vision GAD off), 2026-12-13 overcast, flat light; "
                       "camera gain stepping 8/12, exposures ~3 ms; stall cutoff at step 101 (left wheel, as grid6), resumed"},
+    # 2026-12-14 morning, the last drives with amundsen. HELD OUT: in no map, so they test area1
+    # (PRD test 23) - keep them out of map builds.
+    "grid8": {"recordings": ["261214_085602", "261214_085651", "261214_085904"],
+              "held_out": True,
+              "note": "Large-area grid, live vision with grid3_c4p2fns2, GNSS on (PRD test 21), 2026-12-14; held out"},
+    "grid9": {"recordings": ["261214_095649", "261214_095751", "261214_101933"],
+              "held_out": True,
+              "note": "Large-area grid, vision GAD with GNSS switched off ~85 % of the time (PRD test 22), "
+                      "2026-12-14; stone stalled the right wheel at step 127, two parts; held out"},
 }
 # Combined data sets for maps of the large area (Ben, 2026-12-13): areaN, see glossary.md.
 # Only use with quality=True (tracks.py --quality), so frames with a doubtful INS or poor

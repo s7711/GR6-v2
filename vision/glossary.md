@@ -20,6 +20,8 @@ replayed from.
 | `grid5` | Large area re-planned: 60 deg, 1 m, 0.3 m/s | 2026-12-11 |
 | `grid6` | grid5's plan with the new camera settings (gain fixed at 4) | 2026-12-11 |
 | `grid7` | grid5/6's plan, GNSS only (no vision GAD), overcast | 2026-12-13 |
+| `grid8` | Large-area grid, live vision (grid3 map), GNSS on - **held out** (in no map; tests area1) | 2026-12-14 |
+| `grid9` | Large-area grid, vision GAD with GNSS mostly off - **held out** | 2026-12-14 |
 | `area1` | **grid3 + grid7**; frames filtered by `good_frame` (was called `grid37`) | built 2026-12-14 |
 
 - **gridN**: one drive session's recordings - one grid job, possibly split

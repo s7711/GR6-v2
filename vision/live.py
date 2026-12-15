@@ -49,6 +49,8 @@ from xfeat_onnx import XFeatOnnx  # noqa: E402
 W, H = 640, 480
 ONNX_MODEL = common.DATA / "models" / "xfeat_640_int8.onnx"
 THREADS = 3                 # leaves a core for the other services
+MAX_SIGMA_M = 0.10          # use only landmarks whose worst-axis sigma is below this (as localise.py --max-sigma):
+                            # halves area1's candidates and matching time, same gaps on held-out grid8/9 (2026-12-15)
 POSITION_STREAM_ID = 140
 HEADING_STREAM_ID = 141
 POSITION_SD_M = 0.15
@@ -109,7 +111,8 @@ class LiveVision:
                     raise ValueError(f"{map_dir.name} is not an XFeat map")
                 K, D = common.map_lens(m)
                 top_k = int(m["xfeat_top_k"])
-                self._map = (m["points"], m["xfeat_des"].astype(np.float32), K, D,
+                keep = m["sigma_max"] < MAX_SIGMA_M
+                self._map = (m["points"][keep], m["xfeat_des"][keep].astype(np.float32), K, D,
                              common.view_limits(K, D, W, H, 40), top_k)
                 if self._xfeat is None or self._xfeat.top_k != top_k:
                     self._xfeat = XFeatOnnx(ONNX_MODEL, top_k, THREADS)
@@ -117,7 +120,7 @@ class LiveVision:
             if self._origin is None:
                 self._origin = common.ned_origin()
             self._send = bool(send)
-            self._status.update(running=True, sending=self._send, map=self._map_name)
+            self._status.update(running=True, sending=self._send, map=self._map_name, landmarks=int(len(self._map[0])))
         if not self._started:
             self._started = True
             self.nav_client.start()
