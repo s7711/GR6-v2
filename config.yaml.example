@@ -156,6 +156,12 @@ services:
     gnss_hold_reject_threshold: 4   # GnssPosReject at/above this starts a hold - 4 = ~1s of rejected updates at the u-blox's 4Hz (was 12 until 2026-12-04: stopping ~2s sooner keeps the robot off a position that is going bad; 4 extra holds in ~4h of driving that day)
     gnss_hold_settle_s: 30          # resume this long after GnssPosReject drops back to 0 (timer restarts if it climbs back to the threshold)
     gnss_hold_max_s: 300            # abort the path run if a hold has lasted this long - jobs has no step timeout of its own
+    # Stop when lost (2026-12-15) - hold a path run or turn while the xNAV's horizontal accuracy is poor, see navigate/lost_hold.py
+    lost_hold_accuracy_m: 0.30      # horizontal accuracy above this starts a hold (well below localisation_accuracy_limit_m's abort)
+    lost_hold_s: 10                 # fixed hold length (Ben: don't judge recovery by the filter's own accuracy); re-checked at the end
+    lost_hold_max_cycles: 6         # still lost after this many holds in a row: abort the run
+    lost_hold_zupt_hz: 0.5          # zero-velocity GAD rate while held and the wheels are still (stream 142: -gad_on142 in mobile.cfg)
+    lost_hold_zupt_sd_mps: 0.05     # zero-velocity update sd
 
   network:
     unit: robot-network.service

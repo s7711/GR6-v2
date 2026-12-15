@@ -14,7 +14,7 @@ usable share by heading sector. --out writes per-cell (CELL_M squares,
 SECTORS headings) counts for comparing maps cell by cell (gaps_compare.py).
 
 Inputs: replay_*.json from localise.py (run with --max-wz 1000 so turning
-frames count), or a live log (data/logs/live/*.jsonl).
+frames count), or a live log (data/logs/*.jsonl; data/logs/live/ before 2026-12-15).
 
 Usage: gaps.py <input> [<input> ...] [--gate] [--rec R ...] [--after GPS_S] [--before GPS_S] [--out F]
 """

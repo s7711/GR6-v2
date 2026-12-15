@@ -17,8 +17,12 @@ pulled the INS off and showed up as a GNSS disagreement a second later. GAD stre
 
 The INS pose at the frame's exposure (NavBuffer, as the recorder) only
 picks the landmarks that should be in view; the pose itself is vision's.
-Every frame's result goes to data/logs/live/ (jsonl) for checking later.
+Every frame's result goes to data/logs/ (hourly jsonl, so the viewer finds it;
+data/logs/live/ before 2026-12-15) with flat dN/dE/dD/dHdg (vision - INS) for
+plotting. The Live page (pages/live.html) shows the latest frame with its
+inliers, those differences and the frame rate.
 """
+import collections
 import logging
 import math
 import sys
@@ -64,7 +68,9 @@ GATE_M = 2.0                # ...or than this, whatever its sd
 CAMERA_STALE_S = 5.0        # no new frame for this long: reattach (camera restarted) - as recorder/aruco
 NAV_POLL_HZ = 50            # as the recorder: faster than the nav feed, so NavBuffer misses nothing
 NAV_WAIT_S = 0.5            # a frame newer than the newest nav waits this long for nav to bracket it
-LOG_DIR = common.DATA / "logs" / "live"
+LOG_DIR = common.DATA / "logs"   # the viewer reads <service>/data/logs/*.jsonl (not subfolders)
+HISTORY_LEN = 1500              # frames kept in memory for the Live page chart (~5 min at 5 Hz)
+RATE_WINDOW_S = 10.0            # frame rate and median time over this many seconds
 
 
 def _position_sd(inliers):
@@ -97,30 +103,37 @@ class LiveVision:
         self._origin = None
         self._status = {"running": False, "sending": False, "map": None}
         self._log = RotatingJsonlLog(LOG_DIR, 3600, 14)
+        self._history = collections.deque(maxlen=HISTORY_LEN)   # compact records for the Live page
+        self._last_view = None      # (image, inlier pixels, other match pixels) of the latest frame
+        self._max_sigma = MAX_SIGMA_M
         self._started = False
 
     # --- control ---
 
-    def start(self, map_dir, send):
-        """Run against map_dir; send GAD if `send`. Loads the map on change."""
+    def start(self, map_dir, send, max_sigma=None):
+        """Run against map_dir; send GAD if `send`. Uses only landmarks with
+        worst-axis sigma below max_sigma (m; default MAX_SIGMA_M). Loads the
+        map when the map or max_sigma changes."""
         map_dir = Path(map_dir)
+        max_sigma = float(max_sigma) if max_sigma else MAX_SIGMA_M
         with self._lock:
-            if self._map_name != map_dir.name:
+            if self._map_name != map_dir.name or self._max_sigma != max_sigma:
                 m = np.load(map_dir / "map.npz")
                 if "xfeat_des" not in m.files:
                     raise ValueError(f"{map_dir.name} is not an XFeat map")
                 K, D = common.map_lens(m)
                 top_k = int(m["xfeat_top_k"])
-                keep = m["sigma_max"] < MAX_SIGMA_M
+                keep = m["sigma_max"] < max_sigma
                 self._map = (m["points"][keep], m["xfeat_des"][keep].astype(np.float32), K, D,
                              common.view_limits(K, D, W, H, 40), top_k)
                 if self._xfeat is None or self._xfeat.top_k != top_k:
                     self._xfeat = XFeatOnnx(ONNX_MODEL, top_k, THREADS)
-                self._map_name = map_dir.name
+                self._map_name, self._max_sigma = map_dir.name, max_sigma
             if self._origin is None:
                 self._origin = common.ned_origin()
             self._send = bool(send)
-            self._status.update(running=True, sending=self._send, map=self._map_name, landmarks=int(len(self._map[0])))
+            self._status.update(running=True, sending=self._send, map=self._map_name, landmarks=int(len(self._map[0])),
+                                max_sigma=self._max_sigma)
         if not self._started:
             self._started = True
             self.nav_client.start()
@@ -135,9 +148,34 @@ class LiveVision:
             self._send = False
             self._status.update(running=False, sending=False)
 
+    def history(self, after=0.0):
+        """Compact records (wall time t) newer than `after`, for the Live page chart."""
+        with self._lock:
+            return [r for r in self._history if r["t"] > after]
+
+    def view_jpeg(self):
+        """The latest frame as JPEG with its inliers (green) and other matches (red), or None."""
+        with self._lock:
+            v = self._last_view
+        if v is None:
+            return None
+        img, inl, other = v
+        img = img.copy()
+        for x, y in other:
+            cv2.circle(img, (int(x), int(y)), 3, (0, 0, 255), 1)
+        for x, y in inl:
+            cv2.circle(img, (int(x), int(y)), 3, (0, 255, 0), -1)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return buf.tobytes() if ok else None
+
     def status(self):
         with self._lock:
-            return dict(self._status)
+            s = dict(self._status)
+            now = time.time()
+            recent = [r for r in self._history if r["t"] > now - RATE_WINDOW_S]
+        s["rate_hz"] = round(len(recent) / RATE_WINDOW_S, 2)
+        s["ms_median"] = int(np.median([r["ms"] for r in recent])) if recent else None
+        return s
 
     # --- loops ---
 
@@ -202,7 +240,7 @@ class LiveVision:
         nav = self._nav_at(t)
         conn = self.nav_client.latest().get("connection", {})
         gps = machine_time_to_gps(t, conn.get("timeOffset"))
-        rec = {"t": t, "gps": list(gps) if gps else None, "seq": read["sequence"], "ok": False, "sent": False}
+        rec = {"t_cam": t, "gps": list(gps) if gps else None, "seq": read["sequence"], "ok": False, "sent": False}
         if nav is None or gps is None:
             rec["reason"] = "no nav" if nav is None else "no GPS time"
             return self._finish(rec, t0)
@@ -218,6 +256,15 @@ class LiveVision:
         res = locate(kp, P, K, D, xn_lim, p_ins, R_nC,
                      lambda idx, uv, Xc: [(q, idx[j]) for q, j in XFeatFrames.match(des, Dm[idx])], W=W, H=H)
         rec.update({k: res[k] for k in ("candidates", "matches", "inliers") if k in res})
+        if res.get("mm"):
+            inl = set(res["inl"].tolist())
+            q_in = [q for i, (q, _) in enumerate(res["mm"]) if i in inl]
+            q_out = [q for i, (q, _) in enumerate(res["mm"]) if i not in inl]
+            view = (img, kp[q_in].tolist(), kp[q_out].tolist())
+        else:
+            view = (img, [], [])
+        with self._lock:
+            self._last_view = view
         if not res["ok"]:
             rec["reason"] = "no pose"
             return self._finish(rec, t0)
@@ -225,8 +272,10 @@ class LiveVision:
         d = p - p_ins
         rec.update(ok=True, ned=p.round(4).tolist(), hpr=[round(x, 3) for x in res["hpr"]],
                    ins_ned=p_ins.round(4).tolist(), ins_hpr=[nav["Heading"], nav["Pitch"], nav["Roll"]],
+                   dN=round(float(d[0]), 4), dE=round(float(d[1]), 4), dD=round(float(d[2]), 4),
                    d_horiz=round(float(math.hypot(d[0], d[1])), 4),
                    d_heading=round(float((res["hpr"][0] - nav["Heading"] + 180) % 360 - 180), 3))
+        rec["dHdg"] = rec["d_heading"]
         if res["inliers"] < MIN_SEND_INLIERS:
             rec["reason"] = "few inliers"
         elif rec["d_horiz"] > min(GATE_M, GATE_SD * _position_sd(res["inliers"])):
@@ -262,7 +311,10 @@ class LiveVision:
     def _finish(self, rec, t0):
         rec["ms"] = round(1000 * (time.perf_counter() - t0))
         self._log.append(rec)
+        compact = {k: rec.get(k) for k in ("ok", "sent", "inliers", "dN", "dE", "dD", "dHdg", "ms")}
+        compact["t"] = time.time()
         with self._lock:
+            self._history.append(compact)
             s = self._status
             s["frames"] = s.get("frames", 0) + 1
             s["solved"] = s.get("solved", 0) + int(rec["ok"])

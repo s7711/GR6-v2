@@ -10,6 +10,13 @@ Kept out of aruco on purpose: loading a map takes hundreds of MB, and the
 first colour pass is CPU-heavy - not for the live pose service. See
 vision/vision-prd.md.
 """
+import os
+
+# Before numpy loads: OpenBLAS would otherwise start a thread per core for the live
+# matching (a matrix product) on top of XFeat's own threads - vision took ~3.5 of
+# hassel's 4 cores on the 12-15 drive. See live.THREADS.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import sys
 import threading
 from functools import lru_cache
@@ -360,7 +367,9 @@ def api_grid_delete():
 
 register_pages(app, PAGES_DIR, index_slug="map", context_providers={
     "map": lambda: {"maps": list_maps()},
-    "capture": lambda: {"boundaries": boundary_names(), "steps_deg": capture_grid.STEPS_DEG}})
+    "capture": lambda: {"boundaries": boundary_names(), "steps_deg": capture_grid.STEPS_DEG},
+    "live": lambda: {"maps": [n for n in list_maps() if "xfeat" in n],   # live needs an XFeat map
+                     "default_map": LIVE_DEFAULT_MAP}})
 
 
 
@@ -385,8 +394,9 @@ def api_live():
 
 @app.post("/api/live")
 def api_live_set():
-    """{"run": bool, "send": bool, "map": name} - run localises every frame;
-    send also sends GAD to the xNAV (needs run)."""
+    """{"run": bool, "send": bool, "map": name, "max_sigma": m} - run localises
+    every frame; send also sends GAD to the xNAV (needs run); max_sigma keeps
+    only landmarks with worst-axis sigma below it (default live.MAX_SIGMA_M)."""
     body = request.get_json(silent=True) or {}
     lv = _live_obj()
     if not body.get("run", True):
@@ -397,10 +407,27 @@ def api_live_set():
     if not (d / "map.npz").exists():
         abort(404)
     try:
-        lv.start(d, bool(body.get("send", False)))
+        lv.start(d, bool(body.get("send", False)), body.get("max_sigma"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify(lv.status())
+
+@app.get("/api/live/history")
+def api_live_history():
+    """Recent per-frame results (wall time t) newer than ?after=, for the Live page chart."""
+    if _live is None:
+        return jsonify([])
+    return jsonify(_live.history(request.args.get("after", 0.0, type=float)))
+
+
+@app.get("/api/live/frame.jpg")
+def api_live_frame():
+    """The latest live frame with its inliers (green) and other matches (red)."""
+    jpg = _live.view_jpeg() if _live is not None else None
+    if jpg is None:
+        abort(404)
+    return Response(jpg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
 
 if __name__ == "__main__":
     cfg = load_config()["services"]["vision"]

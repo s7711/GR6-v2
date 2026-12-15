@@ -1,0 +1,197 @@
+{# title: Live #}
+{% extends "base.html" %}
+{% block title %}Vision live{% endblock %}
+{% block content %}
+<style>
+  #frame { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #15181c; border-radius: .375rem; }
+  #diff td, #diff th { text-align: right; font-variant-numeric: tabular-nums; }
+  #diff td:first-child, #diff th:first-child { text-align: left; }
+  .strip { position: relative; }
+  .strip canvas { display: block; width: 100%; height: 90px; }
+  .strip .lbl { position: absolute; left: .4rem; top: .1rem; font-size: .75rem; color: var(--bs-secondary-color); }
+  .strip .val { position: absolute; right: .4rem; top: .1rem; font-size: .75rem; font-variant-numeric: tabular-nums; }
+</style>
+
+<div class="row g-3">
+  <div class="col-lg-6">
+    <img id="frame" alt="Latest live frame: inliers green, other matches red">
+    <div class="small text-body-secondary mt-1" id="frameNote">Not running.</div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card mb-3">
+      <div class="card-header">Live localisation</div>
+      <div class="card-body">
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-sm">
+            <label class="form-label small mb-0" for="map">Map</label>
+            <select id="map" class="form-select form-select-sm">
+              {% for name in maps %}<option {% if name == default_map %}selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-auto">
+            <button id="start" class="btn btn-sm btn-success">Start</button>
+            <button id="stop" class="btn btn-sm btn-outline-danger">Stop</button>
+          </div>
+        </div>
+        <div class="mt-2">
+          <label class="form-label small mb-0" for="sigma">Landmark accuracy: worst-axis sigma below
+            <strong id="sigmaVal"></strong></label>
+          <input id="sigma" type="range" class="form-range" min="2" max="31" step="1" value="10">
+          <div class="small text-body-secondary">Fewer landmarks = faster matching. Applies on Start
+            (or press Start again while running).</div>
+        </div>
+        <div class="form-check form-switch mt-2">
+          <input class="form-check-input" type="checkbox" id="send">
+          <label class="form-check-label small" for="send">Send fixes to the xNAV (GAD)</label>
+        </div>
+        <div class="small mt-2" id="statusLine"></div>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header">Vision minus INS <span class="small text-body-secondary">(last 60 s of solved frames)</span></div>
+      <div class="card-body p-0">
+        <table class="table table-sm mb-0" id="diff">
+          <thead><tr><th></th><th>Latest</th><th>Mean</th><th>SD</th></tr></thead>
+          <tbody>
+            <tr><td>North (cm)</td><td id="dN0"></td><td id="dN1"></td><td id="dN2"></td></tr>
+            <tr><td>East (cm)</td><td id="dE0"></td><td id="dE1"></td><td id="dE2"></td></tr>
+            <tr><td>Down (cm)</td><td id="dD0"></td><td id="dD1"></td><td id="dD2"></td></tr>
+            <tr><td>Heading (deg)</td><td id="dHdg0"></td><td id="dHdg1"></td><td id="dHdg2"></td></tr>
+            <tr><td>Time per frame (ms) / rate</td><td id="ms0"></td><td id="ms1"></td><td id="ms2"></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12">
+    <div class="card">
+      <div class="card-header">Vision minus INS, last 2 minutes</div>
+      <div class="card-body" id="strips"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const SERIES = [   // one small chart each: one axis per chart, never two
+  {key: "dN", label: "North (cm)", scale: 100},
+  {key: "dE", label: "East (cm)", scale: 100},
+  {key: "dD", label: "Down (cm)", scale: 100},
+  {key: "dHdg", label: "Heading (deg)", scale: 1},
+];
+const WINDOW_S = 120, TABLE_S = 60;
+let hist = [], lastT = 0, running = false, hoverT = null;
+
+const $ = id => document.getElementById(id);
+const sigmaM = () => (+$("sigma").value >= 31 ? 100 : +$("sigma").value / 100);
+function showSigma() { $("sigmaVal").textContent = +$("sigma").value >= 31 ? "any (all landmarks)" : $("sigma").value + " cm"; }
+$("sigma").addEventListener("input", showSigma); showSigma();
+
+async function post(body) {
+  const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) alert("Live: " + (await r.text()).slice(0, 200));
+  poll();
+}
+$("start").onclick = () => post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked});
+$("stop").onclick = () => post({run: false});
+$("send").onchange = () => {
+  if ($("send").checked && !confirm("Send vision fixes to the xNAV as GAD?")) { $("send").checked = false; return; }
+  if (running) post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked});
+};
+
+// --- strips ---
+const strips = SERIES.map(s => {
+  const div = document.createElement("div");
+  div.className = "strip mb-2";
+  div.innerHTML = `<canvas></canvas><span class="lbl">${s.label}</span><span class="val"></span>`;
+  $("strips").appendChild(div);
+  const c = div.querySelector("canvas");
+  c.addEventListener("mousemove", e => { const r = c.getBoundingClientRect(); hoverT = (e.clientX - r.left) / r.width; drawAll(); });
+  c.addEventListener("mouseleave", () => { hoverT = null; drawAll(); });
+  return {s, c, val: div.querySelector(".val")};
+});
+
+function css(name) { return getComputedStyle(document.body).getPropertyValue(name).trim(); }
+
+function draw(st, now) {
+  const {s, c, val} = st, dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const pts = hist.filter(r => r.ok && r[s.key] != null && r.t > now - WINDOW_S).map(r => [r.t, r[s.key] * s.scale]);
+  let lim = Math.max(s.scale === 1 ? 1 : 5, ...pts.map(p => Math.abs(p[1])));   // symmetric about zero
+  lim = Math.ceil(lim);
+  const x = t => (t - (now - WINDOW_S)) / WINDOW_S * W, y = v => H / 2 - v / lim * (H / 2 - 4);
+  g.strokeStyle = css("--bs-border-color"); g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, y(0)); g.lineTo(W, y(0)); g.stroke();          // zero
+  g.fillStyle = css("--bs-secondary-color"); g.font = "11px sans-serif";
+  g.fillText(`±${lim}`, 4, H - 4);
+  g.strokeStyle = css("--bs-primary"); g.lineWidth = 2; g.beginPath();
+  let prev = null;
+  for (const [t, v] of pts) {                // break the line across gaps > 3 s
+    if (prev === null || t - prev > 3) g.moveTo(x(t), y(v)); else g.lineTo(x(t), y(v));
+    prev = t;
+  }
+  g.stroke();
+  let shown = pts.length ? pts[pts.length - 1] : null;
+  if (hoverT !== null && pts.length) {
+    const th = now - WINDOW_S + hoverT * WINDOW_S;
+    shown = pts.reduce((a, b) => Math.abs(b[0] - th) < Math.abs(a[0] - th) ? b : a);
+    g.strokeStyle = css("--bs-secondary-color"); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x(shown[0]), 0); g.lineTo(x(shown[0]), H); g.stroke();
+  }
+  val.textContent = shown ? `${shown[1].toFixed(s.scale === 1 ? 2 : 1)}` + (hoverT !== null ? `  (${(now - shown[0]).toFixed(0)} s ago)` : "") : "";
+}
+function drawAll() { const now = Date.now() / 1000; strips.forEach(st => draw(st, now)); }
+
+// --- table ---
+function stats(v) {
+  if (!v.length) return ["", ""];
+  const m = v.reduce((a, b) => a + b, 0) / v.length;
+  const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length);
+  return [m, sd];
+}
+function fmt(v, d) { return v === "" || v == null ? "" : (+v).toFixed(d); }
+function table(st) {
+  const now = Date.now() / 1000, recent = hist.filter(r => r.ok && r.t > now - TABLE_S);
+  const last = hist.length ? hist[hist.length - 1] : null;
+  for (const s of SERIES) {
+    const d = s.scale === 1 ? 2 : 1, v = recent.map(r => r[s.key] * s.scale), [m, sd] = stats(v);
+    $(s.key + "0").textContent = last && last.ok ? fmt(last[s.key] * s.scale, d) : "–";
+    $(s.key + "1").textContent = fmt(m, d); $(s.key + "2").textContent = fmt(sd, d);
+  }
+  $("ms0").textContent = last ? last.ms : "";
+  $("ms1").textContent = st.ms_median != null ? `${st.ms_median} median` : "";
+  $("ms2").textContent = st.rate_hz != null ? `${st.rate_hz} Hz` : "";
+}
+
+// --- polling ---
+async function poll() {
+  try {
+    const st = await (await fetch("/api/live")).json();
+    running = !!st.running;
+    $("send").checked = !!st.sending;
+    if (st.map) $("map").value = st.map;
+    const l = st.last || {};
+    $("statusLine").innerHTML = !running ? '<span class="badge text-bg-secondary">stopped</span>' :
+      `<span class="badge text-bg-${st.error ? "danger" : "success"}">${st.error || "running"}</span>
+       <span class="badge text-bg-${st.sending ? "warning" : "secondary"}">${st.sending ? "sending GAD" : "not sending"}</span>
+       ${st.landmarks ?? "?"} landmarks (sigma &lt; ${st.max_sigma >= 1 ? "any" : Math.round(st.max_sigma * 100) + " cm"}) ·
+       solved ${st.solved ?? 0} / ${st.frames ?? 0} · last: ${l.ok ? l.inliers + " inliers" : (l.reason || "–")}`;
+    const nh = await (await fetch("/api/live/history?after=" + lastT)).json();
+    if (nh.length) { hist.push(...nh); lastT = nh[nh.length - 1].t; }
+    const cut = Date.now() / 1000 - WINDOW_S - 5; while (hist.length && hist[0].t < cut) hist.shift();
+    table(st); drawAll();
+  } catch (e) { $("statusLine").textContent = "No answer from the vision service."; }
+}
+function frame() {
+  if (!running) { $("frameNote").textContent = "Not running."; return; }
+  $("frame").src = "/api/live/frame.jpg?" + Date.now();
+  $("frameNote").textContent = "Latest frame: inliers green, other matches red.";
+}
+poll(); setInterval(poll, 1000); setInterval(frame, 700);
+window.addEventListener("resize", drawAll);
+</script>
+{% endblock %}

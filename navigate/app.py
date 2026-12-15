@@ -29,6 +29,7 @@ import paths  # noqa: E402
 from control import PathRunner  # noqa: E402
 from feed import NavigateFeedServer  # noqa: E402
 from gnss_hold import GnssHold  # noqa: E402
+from lost_hold import LostHold, ZeroVelocityGad  # noqa: E402
 from turn_control import TurnRunner  # noqa: E402
 from jog_move import JogMover  # noqa: E402
 
@@ -82,6 +83,12 @@ GNSS_HOLD_LOG_NAME = "gnss_hold_log.jsonl"
 gnss_hold = GnssHold(service_cfg["gnss_hold_reject_threshold"], service_cfg["gnss_hold_settle_s"])
 GNSS_HOLD_MAX_S = service_cfg["gnss_hold_max_s"]
 _gnss_hold_event = {}  # the current event's start details, for its "end" line
+
+# Stop when lost - see lost_hold.py. Its own never-swept event log, as GNSS_HOLD_LOG_NAME.
+LOST_HOLD_LOG_NAME = "lost_hold_log.jsonl"
+lost_hold = LostHold(service_cfg["lost_hold_accuracy_m"], service_cfg["lost_hold_s"],
+                     service_cfg["lost_hold_max_cycles"], service_cfg["lost_hold_zupt_hz"])
+zero_velocity = ZeroVelocityGad(cfg["xnav_ip"], service_cfg["lost_hold_zupt_sd_mps"])
 
 CONTROL_CONFIG = {
     "entry_max_distance_m": service_cfg["entry_max_distance_m"],
@@ -463,13 +470,61 @@ def _held_for_gnss(run, position, now):
     return True
 
 
+def _write_lost_hold_event(entry):
+    _debug_log_queue.put((PATHS_DIR / LOST_HOLD_LOG_NAME, json.dumps({"t": time.time(), **entry}, default=str) + "\n"))
+
+
+def _send_zero_velocity(now_monotonic):
+    """One zero-velocity GAD update stamped with GPS time now (navigate and
+    oxts-nav share a machine's monotonic clock - see ncomrx.machine_time_to_gps)."""
+    offset = nav_client.latest().get("connection", {}).get("timeOffset")
+    if offset is None:
+        return False
+    gt = now_monotonic + offset
+    return zero_velocity.send(int(gt // 604800), gt % 604800)
+
+
+def _held_when_lost(run, position, now):
+    """Stop when lost (lost_hold.py): True if `run` is running and held
+    (stopped, still "running") because the xNAV's horizontal accuracy is
+    poor, or was just aborted after lost_hold_max_cycles holds. False
+    means step it as normal."""
+    if run.status()["state"] != "running":
+        lost_hold.reset()
+        return False
+    acc = position.get("horizontal_accuracy_m")
+    change = lost_hold.update(acc, now)
+    where = {"accuracy_m": None if acc is None else round(acc, 3), "lat": position["lat"], "lon": position["lon"],
+             "running": _active_run_label(), "path_name": _current_path_name if _active_kind == "path" else None}
+    if change in ("started", "again", "ended", "gave_up"):
+        _write_lost_hold_event({"event": change, "cycle": lost_hold.cycle, "zupts_sent": lost_hold.zupts_sent, **where})
+    acc_txt = "?" if acc is None else f"{acc:.2f}"
+    if change == "started":
+        logging.warning("[navigate] Lost: horizontal accuracy %.2f m > %.2f m - holding %.0f s with zero-velocity updates",
+                        acc, lost_hold.accuracy_m, lost_hold.hold_s)
+    elif change == "ended":
+        logging.warning("[navigate] Accuracy back to %s m - resuming", acc_txt)
+        return False
+    elif change == "gave_up":
+        run.abort_if_running(f"still lost after {lost_hold.max_cycles} holds of {lost_hold.hold_s:.0f}s "
+                             f"(horizontal accuracy {acc_txt} m > {lost_hold.accuracy_m:.2f} m)")
+        return True
+    if not lost_hold.active:
+        return False
+    if lost_hold.zupt_due(position.get("wheel_left_mps"), position.get("wheel_right_mps"), now):
+        _send_zero_velocity(now)
+    run.hold(f"lost (accuracy {acc_txt} m) - zero-velocity hold {lost_hold.cycle}/{lost_hold.max_cycles}, "
+             f"{lost_hold.remaining_s(now):.0f}s left")
+    return True
+
+
 def _step_path_run(position, now):
-    if not _held_for_gnss(runner, position, now):
+    if not _held_for_gnss(runner, position, now) and not _held_when_lost(runner, position, now):
         runner.step(position["lat"], position["lon"], position["heading_deg"], position["horizontal_accuracy_m"])
 
 
 def _step_turn(position, now):
-    if not _held_for_gnss(turn_runner, position, now):
+    if not _held_for_gnss(turn_runner, position, now) and not _held_when_lost(turn_runner, position, now):
         turn_runner.step(position["heading_deg"])
 
 
