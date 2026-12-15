@@ -173,13 +173,13 @@ given up.
 One panel of **three 97mm markers in a flat horizontal row, all at
 0.25m**, at the centre of the box, facing along its long axis.
 
-Local NED metres about the box centroid (52.235464288, -1.460508331):
+Local NED metres about the box centroid (its lat/lon is site data, not kept in the repo):
 
-| id | north | east | height above ground | lat | lon |
-|---|---|---|---|---|---|
-| 20 | -0.478 | +0.146 | 0.25m | 52.235459991 | -1.460506191 |
-| 21 | 0.000 | 0.000 | 0.25m | 52.235464288 | -1.460508331 |
-| 22 | +0.478 | -0.146 | 0.25m | 52.235468585 | -1.460510471 |
+| id | north | east | height above ground |
+|---|---|---|---|
+| 20 | -0.478 | +0.146 | 0.25m |
+| 21 | 0.000 | 0.000 | 0.25m |
+| 22 | +0.478 | -0.146 | 0.25m |
 
 Heights are to the **marker centre**. Ben's markers carry a 5cm border
 all round, so the printed sheet is ~197mm: a centre at 0.25m puts the

@@ -33,7 +33,7 @@ Events need **slow motion** (0.1–0.4 m/s). Never seen with the robot parked.
 
 ## Coordinates used below
 
-N/E metres from the end of path "Patio start" (lat 52.23543, lon −1.46056).
+N/E metres from the end of path "Patio start" (position not kept in the repo).
 "Boresight limits" in that frame: point 0 (+8.3, +8.2), point 1 (+5.7, −3.0),
 point 2 (−1.2, −1.3), point 3 (+2.3, +10.2).
 
@@ -441,7 +441,7 @@ clears them. Helix antennas, OXTS1, HPG 1.50.
   31. Unplugging made no visible difference: **ultrasonics ruled out.**
 - **Boresight loop clockwise x8, off, 18:57–19:20:** **4 holds in 8
   loops** (peak rejects 12–19). Three near point 2 as usual; one
-  (19:03:56) ~10 m further east, at 52.2354549, −1.4604096. Both
+  (19:03:56) ~10 m further east. Both
   directions together: 7 holds in 16 loops, every one caught by the
   hold (no aborts).
 

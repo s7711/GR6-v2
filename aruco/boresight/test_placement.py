@@ -21,7 +21,7 @@ import placement  # noqa: E402
 from shared.geodesy import ned_to_lla  # noqa: E402
 
 REAL_BOX = Path(__file__).resolve().parent.parent.parent / "navigate" / "data" / "Boresight limits.yaml"
-LAT0, LON0 = 52.2354, -1.4605
+LAT0, LON0 = 52.0000, -1.0000
 
 
 def _points(local_ne):

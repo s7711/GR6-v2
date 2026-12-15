@@ -174,8 +174,8 @@ Format: YAML, one record per marker:
 ```yaml
 - id: 11
   size: 0.097
-  lat: 52.234722222
-  lon: -1.460833333
+  lat: 52.000000000
+  lon: -1.000000000
   alt: 175.000
   heading: 170.3
   pitch: -2.57

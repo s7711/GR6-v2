@@ -112,7 +112,7 @@ def _panel_from_plan(svc):
     return svc.panel
 
 
-def _write_session(path, lat0=52.235464, lon0=-1.460508, seed=1):
+def _write_session(path, lat0=52.000000, lon0=-1.000000, seed=1):
     """A real-shaped session file — geometry good enough to pass
     geometry_check, same recipe test_solve.py uses for its own fixtures
     — so log_run can be exercised without a live robot."""
@@ -173,9 +173,9 @@ class PlacementPlanTestCase(unittest.TestCase):
     def test_guidance_gives_range_and_bearing_to_each_target(self):
         import math
         svc = _service(self.tmp, nav_payload={
-            "nav": {"Lat": math.radians(52.2354), "Lon": math.radians(-1.4605)},
+            "nav": {"Lat": math.radians(52.0000), "Lon": math.radians(-1.0000)},
             "connection": {}})
-        targets = [{"id": 20, "lat": 52.2354, "lon": -1.4605}]
+        targets = [{"id": 20, "lat": 52.0000, "lon": -1.0000}]
         out = svc.placement_guidance(targets)
         self.assertAlmostEqual(out["targets"][0]["range_m"], 0.0, places=3)
         self.assertEqual(out["targets"][0]["id"], 20)
@@ -632,7 +632,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def _marker_pose(ne, face_bearing_deg, lat0=52.235464, lon0=-1.460508):
+def _marker_pose(ne, face_bearing_deg, lat0=52.000000, lon0=-1.000000):
     lat, lon, _ = ned_to_lla(float(ne[0]), float(ne[1]), 0.0, lat0, lon0, 0.0)
     return {"lat": lat, "lon": lon, "heading": face_bearing_deg + 180.0}
 

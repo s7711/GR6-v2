@@ -352,10 +352,10 @@ class SessionToObservationsTestCase(unittest.TestCase):
             rows.append({
                 "t": 100.0 + i * 0.2, "id": 20 + (i % 3), "size": 0.097,
                 "corners": [[10.0, 10.0], [20.0, 10.0], [20.0, 20.0], [10.0, 20.0]],
-                "lat": 52.2354, "lon": -1.4605, "alt": 100.0,
+                "lat": 52.0000, "lon": -1.0000, "alt": 100.0,
                 "heading": 10.0, "pitch": 0.0, "roll": 0.0,
             })
-        obs = capture.session_to_observations(rows, 52.2354, -1.4605, 100.0)
+        obs = capture.session_to_observations(rows, 52.0000, -1.0000, 100.0)
         self.assertEqual(len(obs), 6)
         self.assertEqual(obs.marker_ids, [20, 21, 22])
         self.assertEqual(obs.corners.shape, (6, 4, 2))
@@ -370,7 +370,7 @@ class SessionToObservationsTestCase(unittest.TestCase):
                 "corners": [[10.0, 10.0], [20.0, 10.0], [20.0, 20.0], [10.0, 20.0]],
                 "alt": 100.0, "heading": 0.0, "pitch": 0.0, "roll": 0.0}
         obs = capture.session_to_observations(
-            [{**base, "lat": 52.2354, "lon": -1.4605}], 52.2354, -1.4605, 100.0)
+            [{**base, "lat": 52.0000, "lon": -1.0000}], 52.0000, -1.0000, 100.0)
         np.testing.assert_allclose(obs.nav_pos_n, 0.0, atol=1e-6)
 
     def test_returns_none_when_no_rows_match_the_wanted_ids(self):

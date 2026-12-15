@@ -27,7 +27,7 @@ def _box_points():
 
 def _as_points(offsets_ne):
     """Local north/east offsets -> path point dicts, for turn_stats."""
-    return [{"lat": 52.235464 + n / 111320.0, "lon": -1.460508 + e / 68000.0}
+    return [{"lat": 52.000000 + n / 111320.0, "lon": -1.000000 + e / 68000.0}
             for n, e in offsets_ne]
 
 
@@ -376,7 +376,7 @@ class TrimmedFanTestCase(unittest.TestCase):
 
     def test_a_self_crossing_boundary_is_refused(self):
         bow_tie = _as_points([(4, -4), (-4, 4), (4, 4), (-4, -4)])
-        legs, steps, info = drive.build_job(bow_tie, 0.0, 52.235464, -1.460508)
+        legs, steps, info = drive.build_job(bow_tie, 0.0, 52.000000, -1.000000)
         self.assertIsNone(legs)
         self.assertTrue(any("crosses itself" in p for p in info["problems"]))
 

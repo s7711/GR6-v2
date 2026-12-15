@@ -19,7 +19,7 @@ import numpy as np
 
 import sim
 
-# Local NED metres about the box centroid (52.235464288, -1.460508331).
+# Local NED metres about the box centroid (its position is site data, not kept in the repo).
 BOX_CORNERS = np.array([
     [4.53, 4.66],
     [1.91, -6.51],
