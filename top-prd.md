@@ -122,7 +122,7 @@ general-purpose sysadmin tool.
   machine's units and linking to the other's. oxts-nav runs on both: NCOM
   is broadcast, so each copy decodes it, which gives each machine its own
   nav feed and monotonic-to-GPS `timeOffset`. Only amundsen's copy is ever
-  asked to command the xNAV (navigate calls its own machine's). vision
+  asked to command the xNAV (navigate calls its own machine's). vision-maps
   runs on hassel (installed on amundsen too, normally stopped). Everything
   that needs the camera, Pico or USB stays on amundsen.
 - **Frames across machines:** shared memory doesn't cross machines, so the

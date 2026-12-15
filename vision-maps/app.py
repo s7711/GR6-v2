@@ -1,14 +1,14 @@
-"""vision service: web front end for the vision map tools. Its Map page
+"""vision-maps service: web front end for the vision map tools. Its Map page
 is a 3-D view of a landmark map with the keyframe cameras that made it.
 Click a landmark to see the images that observed it; click an image to
 see its ORB features, the map's observations in it, and every landmark
 projected with the INS pose.
 
-Maps are folders under vision/data/maps/<name>/: map.npz (triangulate.py
+Maps are folders under vision-maps/data/maps/<name>/: map.npz (triangulate.py
 output), info.json (how it was made, and a comment), cached colours.
 Kept out of aruco on purpose: loading a map takes hundreds of MB, and the
 first colour pass is CPU-heavy - not for the live pose service. See
-vision/vision-prd.md.
+vision-maps/vision-maps-prd.md.
 """
 import os
 
@@ -430,5 +430,5 @@ def api_live_frame():
 
 
 if __name__ == "__main__":
-    cfg = load_config()["services"]["vision"]
+    cfg = load_config()["services"]["vision-maps"]
     app.run(host=cfg["host"], port=cfg["port"], threaded=True)

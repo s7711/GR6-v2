@@ -9,7 +9,7 @@
 #
 # Usage: build.sh <data> <detector> [tracks.py options...]
 #   e.g. build.sh grid1 orb-f40 --fast-threshold 40
-# Log: vision/data/logs/<data>_<detector>.log. Runs niced and single-threaded,
+# Log: vision-maps/data/logs/<data>_<detector>.log. Runs niced and single-threaded,
 # so it can run while the robot drives.
 set -o pipefail
 DATA=$1; DET=$2; shift 2

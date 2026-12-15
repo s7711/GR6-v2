@@ -2,7 +2,7 @@
 # COLMAP map from one data set's keyframes, our camera calibration held
 # fixed, then to_map.py aligns its cameras to the INS, reports how far
 # apart they are, and writes a map folder the viewer can show.
-# Runs on the robot or a build machine (see vision/SETUP.md).
+# Runs on the robot or a build machine (see vision-maps/SETUP.md).
 #
 # Usage: build.sh <tracks_map> <data> [prep|sift|xfeat|xfeatN]
 #   prep      prepare.py and COLMAP's feature extractor only: keyframe images,
@@ -60,7 +60,7 @@ if [ "$MAPPER" = colmap4 ]; then
   [ -n "$SEED" ] && MTAG=${MTAG}s$SEED
   MWS=${WS}_$MTAG                      # its own workspace; features and matches reused from $WS
   VER=$($C4_PY -c "import pycolmap; print(pycolmap.__version__)" 2>/dev/null) ||
-    { echo "no pycolmap at $C4_PY: COLMAP 4 runs on an x86-64 build machine (vision/SETUP.md)"; exit 2; }
+    { echo "no pycolmap at $C4_PY: COLMAP 4 runs on an x86-64 build machine (vision-maps/SETUP.md)"; exit 2; }
 else
   MWS=$WS
   VER=$(colmap -h 2>&1 | awk '/^COLMAP/{print $2; exit}')

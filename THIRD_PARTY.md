@@ -20,7 +20,7 @@
 - Source: https://github.com/mrdoob/three.js
 - License: MIT (vendored locally at `shared/web/static/vendor/three-0.187.0/`,
   served at `/static/vendor/...` - no internet needed at runtime; used by
-  the vision map viewer, see vision/vision-prd.md)
+  the vision map viewer, see vision-maps/vision-maps-prd.md)
 
 ## oxts-nav icon
 - Source: https://www.svgrepo.com/svg/42367/navigation

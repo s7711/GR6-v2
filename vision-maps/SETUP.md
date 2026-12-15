@@ -3,7 +3,7 @@
 How to get from recordings to a landmark map and a vision pose, on the
 robot alone or with a faster build machine doing the heavy work. What
 the methods are and what has been learnt is in
-[vision-prd.md](vision-prd.md); this file is the how-to.
+[vision-maps-prd.md](vision-maps-prd.md); this file is the how-to.
 
 ## Machines
 
@@ -20,7 +20,7 @@ Debian 13.
 
 **Data stays on the local network.** Recordings and maps are pictures
 of the house and garden with real positions. They are git-ignored
-(`recorder/data/`, `vision/data/`) and are copied only between the robot
+(`recorder/data/`, `vision-maps/data/`) and are copied only between the robot
 and the build machine, never to the internet.
 
 ## Setting up
@@ -28,8 +28,8 @@ and the build machine, never to the internet.
 On either machine, from a clone of the repo:
 
 ```
-vision/setup.sh robot      # on the Pi
-vision/setup.sh build      # on a build machine (needs sudo once, for apt and sleep settings)
+vision-maps/setup.sh robot      # on the Pi
+vision-maps/setup.sh build      # on a build machine (needs sudo once, for apt and sleep settings)
 ```
 
 It's safe to re-run. It installs into the home folder:
@@ -51,7 +51,7 @@ ssh-copy-id <user>@<build machine>
 
 The remote scripts use `BUILD_HOST` (default `nilsen@nilsen`, the
 laptop in use) and `BUILD_DIR` (default `GR6-v2`, under the build
-machine's home), set in the environment or in `vision/remote/host.sh`.
+machine's home), set in the environment or in `vision-maps/remote/host.sh`.
 
 A Wi-Fi link is the slow part of using a build machine (about 360 KB/s
 was seen from the robot): a data set's frames are a few hundred MB.
@@ -59,9 +59,9 @@ Put the build machine on a cable or near the router if possible.
 
 ## The pipeline
 
-All commands are from `vision/` unless shown otherwise. Map folders are
-`vision/data/maps/<name>/` and every step adds itself to the folder's
-`info.json`, so a map records how it was made. Naming: see vision-prd.md.
+All commands are from `vision-maps/` unless shown otherwise. Map folders are
+`vision-maps/data/maps/<name>/` and every step adds itself to the folder's
+`info.json`, so a map records how it was made. Naming: see vision-maps-prd.md.
 
 1. **Record.** Drive a capture grid (Capture grid page in the vision
    app) with the recorder on. Add the recordings as a named data set in
@@ -101,7 +101,7 @@ All commands are from `vision/` unless shown otherwise. Map folders are
 
 ## Running on the build machine
 
-From the robot, in `vision/remote/`:
+From the robot, in `vision-maps/remote/`:
 
 ```
 ./push.sh --data grid1 --data grid2 --map grid1_orb-f40_t     # code, calibration, frames, workspaces, maps

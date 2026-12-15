@@ -1,11 +1,11 @@
-# vision
+# vision-maps
 
 Visual navigation beyond aruco markers: build a map of natural landmarks
 from recorded drives, then work out the camera's pose from a new image
 against that map, and compare it with the INS. Started 2026-12-05.
 
 A library and scripts (map making, run by hand for now), plus a small
-web service, `vision` (port 8015, robot-vision.service, 3-D surface icon
+web service, `vision-maps` (port 8015, called `vision` until 2026-12-15; robot-vision-maps.service, 3-D surface icon
 in the manager), for viewing maps. The viewer lives here rather than as
 an aruco page (Ben, 2026-12-06): aruco is the live pose service, and
 loading a map (hundreds of MB, a CPU-heavy first colour pass) mustn't

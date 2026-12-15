@@ -3,7 +3,7 @@ landmark map (orb_map/localise.py's locate(), the same code the replays
 use) and, when switched on, sent to the xNAV as GAD position + heading.
 
 Off until started (POST /api/live) - XFeat takes ~0.4 s of CPU per frame.
-Settings from the offline blended tests (vision-prd.md test 19): position
+Settings from the offline blended tests (vision-maps-prd.md test 19): position
 sd 15 cm, scaled up as sd x LOW_INLIERS_REF / inliers when inliers are
 few; heading sd 10 deg; no roll/pitch (Ben: non-white attitude errors
 corrupt the accelerometer biases - same rule as aruco). A fix is not sent

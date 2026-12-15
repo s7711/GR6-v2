@@ -13,7 +13,7 @@ set -e
 . "$(dirname "$0")/host.sh"
 [ $# -eq 2 ] || { sed -n 2,12p "$0"; exit 2; }
 NAME=$1
-D=$BUILD_DIR/vision/data/logs
+D=$BUILD_DIR/vision-maps/data/logs
 printf '%s\n' "cd ~/$BUILD_DIR/vision" \
   "echo \"=== \$(date -Is) start on \$(hostname): \$(sed -n 3p \"\$0\")\"" \
   "{ $2 ; }; st=\$?" \

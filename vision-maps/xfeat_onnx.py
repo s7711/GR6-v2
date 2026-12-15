@@ -1,5 +1,5 @@
 """XFeat through ONNX Runtime instead of PyTorch - for the live pose's
-time budget (vision-prd.md queue 5c, test 18).
+time budget (vision-maps-prd.md queue 5c, test 18).
 
 One ONNX graph holds XFeat's network plus the cheap tensor steps that
 follow it (descriptor-map normalisation, keypoint heatmap, the 5x5
@@ -17,9 +17,9 @@ multiple of 32, so XFeat's resize is a no-op and is skipped here).
   int8:    ~/venv-torch/bin/python -I xfeat_onnx.py int8 IN.onnx OUT.onnx CALIB_IMG...
            (static, Conv only, per-channel; calibrate on frames from a
            drive other than the one being tested)
-Models live in vision/data/models/ (git-ignored, rebuilt by the above).
+Models live in vision-maps/data/models/ (git-ignored, rebuilt by the above).
 export and int8 need the torch venv; XFeatOnnx needs only onnxruntime
-(not yet in the services' venv - see vision-prd.md).
+(not yet in the services' venv - see vision-maps-prd.md).
 """
 import sys
 from pathlib import Path

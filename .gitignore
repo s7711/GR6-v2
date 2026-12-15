@@ -70,5 +70,5 @@ drive/firmware/arduino/*.hex
 .claude/
 
 # Vision maps and viewer caches - real garden positions and pictures,
-# see vision/vision-prd.md
-vision/data/
+# see vision-maps/vision-maps-prd.md
+vision-maps/data/

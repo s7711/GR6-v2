@@ -299,11 +299,11 @@ services:
     ncom_margin_s: 5             # extra NCOM kept either side of the recording
     status_hz: 2
 
-  vision:
+  vision-maps:
     machine: [hassel, amundsen]
-    unit: robot-vision.service
+    unit: robot-vision-maps.service
     host: 0.0.0.0
     port: 8015
     web_ui: true
-    # Map viewer and (later) vision map tools - maps in vision/data/maps,
-    # git-ignored. Not the live pose: that stays in aruco. See vision-prd.md.
+    # Map viewer and (later) vision map tools - maps in vision-maps/data/maps,
+    # git-ignored. Not the live pose: that stays in aruco. See vision-maps-prd.md.

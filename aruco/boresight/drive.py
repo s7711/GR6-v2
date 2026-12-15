@@ -191,7 +191,7 @@ def turn_stats(points):
 # turn the proportional control creeps at ~0.03 m/s per wheel when the
 # tolerance is that tight, which stalls on gravel and trips the Pico's
 # stall cutoff; path following copes with a larger initial heading error.
-# Also the vision capture grid's (vision/capture_grid.py uses turn_steps).
+# Also the vision capture grid's (vision-maps/capture_grid.py uses turn_steps).
 TURN_TOLERANCE_DEG = 20.0
 
 

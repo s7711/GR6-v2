@@ -1,11 +1,11 @@
 [Unit]
-Description=GR6 vision
+Description=GR6 vision-maps
 After=network.target
 
 [Service]
 User=pi
 WorkingDirectory=/home/pi/share/GR6-v2
-ExecStart=/home/pi/share/GR6-v2/venv/bin/python3 vision/app.py
+ExecStart=/home/pi/share/GR6-v2/venv/bin/python3 vision-maps/app.py
 Restart=no
 
 [Install]

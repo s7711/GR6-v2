@@ -1,10 +1,10 @@
 #!/bin/bash
-# Set up a machine for vision work (see vision/SETUP.md). Safe to re-run:
+# Set up a machine for vision work (see vision-maps/SETUP.md). Safe to re-run:
 # each step is skipped if it's already done.
 #
-# Usage: vision/setup.sh robot   the robot's Pi: XFeat for localising and the
+# Usage: vision-maps/setup.sh robot   the robot's Pi: XFeat for localising and the
 #                                map tools (COLMAP from apt is optional there)
-#        vision/setup.sh build   a build machine (x86-64 Debian 13 or similar):
+#        vision-maps/setup.sh build   a build machine (x86-64 Debian 13 or similar):
 #                                COLMAP, XFeat, COLMAP 4 (pycolmap), no sleep
 # Installs into the user's home: ~/venv-torch (PyTorch CPU + XFeat's needs),
 # ~/xfeat (XFeat at a fixed commit), and on a build machine ~/venv-colmap4.
@@ -59,5 +59,5 @@ if [ "$ROLE" = build ]; then
 fi
 
 step "done ($ROLE)"
-[ "$ROLE" = build ] && echo "Next, on the robot: ssh-copy-id $(whoami)@$(hostname), then vision/remote/push.sh (vision/SETUP.md)."
+[ "$ROLE" = build ] && echo "Next, on the robot: ssh-copy-id $(whoami)@$(hostname), then vision-maps/remote/push.sh (vision-maps/SETUP.md)."
 true

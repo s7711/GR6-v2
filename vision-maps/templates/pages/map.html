@@ -465,6 +465,6 @@ document.getElementById("tabCloud").addEventListener("shown.bs.tab", resize);
 resize();
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 const first = document.getElementById("mapSel").value;
-if (first) loadMap(first); else document.getElementById("stats").textContent = "No maps in vision/data/maps yet.";
+if (first) loadMap(first); else document.getElementById("stats").textContent = "No maps in vision-maps/data/maps yet.";
 </script>
 {% endblock %}

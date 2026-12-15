@@ -1,7 +1,7 @@
 """Shared helpers for vision map-making: camera calibration (scaled to
 the recorder's frame size), recorded frames with their INS camera poses,
-and the INS horizon mask. Used by every map-making method under vision/.
-See vision/vision-prd.md.
+and the INS horizon mask. Used by every map-making method under vision-maps/.
+See vision-maps/vision-maps-prd.md.
 """
 
 import json
@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
-DATA = REPO / "vision/data"          # git-ignored: maps hold real garden positions
+DATA = REPO / "vision-maps/data"          # git-ignored: maps hold real garden positions
 sys.path.append(str(REPO / "aruco"))
 import coords  # noqa: E402
 

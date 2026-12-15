@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
 done
 [ ${#MAPS[@]} -gt 0 ] || [ ${#WSS[@]} -gt 0 ] || { sed -n 2,8p "$0"; exit 2; }
 RS="rsync -a --timeout=60"
-for m in "${MAPS[@]}"; do echo "map $m"; $RS $BUILD_HOST:$BUILD_DIR/vision/data/maps/$m data/maps/; done
-for w in "${WSS[@]}"; do echo "workspace $w"; $RS $BUILD_HOST:$BUILD_DIR/vision/data/colmap/$w data/colmap/; done
-$RS $BUILD_HOST:$BUILD_DIR/vision/data/logs/ data/logs/
+for m in "${MAPS[@]}"; do echo "map $m"; $RS $BUILD_HOST:$BUILD_DIR/vision-maps/data/maps/$m data/maps/; done
+for w in "${WSS[@]}"; do echo "workspace $w"; $RS $BUILD_HOST:$BUILD_DIR/vision-maps/data/colmap/$w data/colmap/; done
+$RS $BUILD_HOST:$BUILD_DIR/vision-maps/data/logs/ data/logs/
 echo "pulled from $BUILD_HOST"
