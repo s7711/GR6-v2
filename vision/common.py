@@ -60,6 +60,16 @@ DATASETS = {
               "held_out": True,
               "note": "Large-area grid, vision GAD with GNSS switched off ~85 % of the time (PRD test 22), "
                       "2026-12-14; stone stalled the right wheel at step 127, two parts; held out"},
+    # 2026-12-15, the first drives with hassel (Pi 5), live vision on area1 (sigma < 10 cm) logging, not sending.
+    # HELD OUT like grid8/grid9. The scene has changed since area1: a new beige car, others moved.
+    "grid10": {"recordings": ["261215_123933", "261215_124032", "261215_124906"],
+               "held_out": True,
+               "note": "Large-area grid, GNSS on, xNAV still learning the antenna angle (AtH -178.96 -> -179.72), "
+                       "2026-12-15; right wheel stalled at step 67, two parts; held out"},
+    "grid11": {"recordings": ["261215_132508"],
+               "held_out": True,
+               "note": "Large-area grid, GNSS on, after the reset with att -179.72 / ata 0.2, 2026-12-15; "
+                       "stopped at step 48 of 159 (a car had to move); held out"},
 }
 # Combined data sets for maps of the large area (Ben, 2026-12-13): areaN, see glossary.md.
 # Only use with quality=True (tracks.py --quality), so frames with a doubtful INS or poor

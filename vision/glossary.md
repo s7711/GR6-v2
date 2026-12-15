@@ -22,6 +22,8 @@ replayed from.
 | `grid7` | grid5/6's plan, GNSS only (no vision GAD), overcast | 2026-12-13 |
 | `grid8` | Large-area grid, live vision (grid3 map), GNSS on - **held out** (in no map; tests area1) | 2026-12-14 |
 | `grid9` | Large-area grid, vision GAD with GNSS mostly off - **held out** | 2026-12-14 |
+| `grid10` | Large-area grid, first drive with hassel, GNSS on - **held out** | 2026-12-15 |
+| `grid11` | Large-area grid, part (steps 0-48), after the antenna reset - **held out** | 2026-12-15 |
 | `area1` | **grid3 + grid7**; frames filtered by `good_frame` (was called `grid37`) | built 2026-12-14 |
 
 - **gridN**: one drive session's recordings - one grid job, possibly split
