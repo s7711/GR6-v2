@@ -32,6 +32,8 @@ RATIO = 0.8
 RANSAC_PX = 3.0
 MIN_INLIERS = 12
 XFEAT_MIN_COS = 0.82          # as xfeat_import.py's matching
+PX_SIGMA_FLOOR = 0.5          # pose_covariance: pixel noise at least this (px)
+PX_SIGMA_KEYPOINT = 1.0       # pose_covariance with the landmarks' map covariance: keypoint noise alone (px per axis)
 XFEAT = Path.home() / "xfeat"
 
 
@@ -133,6 +135,54 @@ def position_only(X, xn, R_nC, F, rng=np.random.default_rng(0), iters=200, tol_p
     return (solve(ok), ok) if ok.sum() >= MIN_INLIERS else (None, None)
 
 
+def _skew(v):
+    """[v]x for each row of v (n x 3 -> n x 3 x 3): [v]x @ w = v x w."""
+    z = np.zeros(len(v))
+    return np.stack([np.stack([z, -v[:, 2], v[:, 1]], -1),
+                     np.stack([v[:, 2], z, -v[:, 0]], -1),
+                     np.stack([-v[:, 1], v[:, 0], z], -1)], 1)
+
+
+def pose_covariance(X, xn, R_Cn, p, F, X_cov=None, px_sigma=None, px_floor=PX_SIGMA_FLOOR):
+    """Covariance of a PnP pose from its inliers (Gauss-Newton at the solution).
+    X: landmarks (n x 3, map NED); xn: their normalised image points; R_Cn, p:
+    the pose (camera position p, map NED); F: focal length (px).
+    State: [dp (3, NED m), dtheta (3, NED rad, a small rotation of the camera
+    in the map frame: R_nC_est = (I + [dtheta]x) R_nC)]; dtheta[2] is the
+    heading error.
+    Pixel noise per axis: px_sigma if given, else the inliers' own rms
+    reprojection residual (at least px_floor). With X_cov (n x 3 x 3) each
+    landmark's map covariance, projected into the image, is added - give
+    px_sigma then, as the residual already holds the landmark errors.
+    Returns (6 x 6 covariance, rms residual px per axis) or (None, rms)."""
+    v = X - p
+    xc = v @ R_Cn.T
+    z = xc[:, 2]
+    r = xn - xc[:, :2] / z[:, None]
+    n = len(X)
+    rms_px = float(np.sqrt(np.sum(r ** 2) / max(2 * n - 6, 1)) * F)
+    s2 = ((px_sigma if px_sigma is not None else max(rms_px, px_floor)) / F) ** 2
+    Jpi = np.zeros((n, 2, 3))
+    Jpi[:, 0, 0] = Jpi[:, 1, 1] = 1.0 / z
+    Jpi[:, 0, 2] = -xc[:, 0] / z ** 2
+    Jpi[:, 1, 2] = -xc[:, 1] / z ** 2
+    A = Jpi @ R_Cn                                      # d(image point)/d(landmark), NED
+    J = np.concatenate([-A, A @ _skew(v)], axis=2)      # d(image point)/d[dp, dtheta]
+    # solvePnPRefineLM minimises the UNWEIGHTED reprojection error, so its covariance is the
+    # sandwich H^-1 M H^-1 (H = sum J'J, M = sum J' S J), not the inverse of the weighted information
+    H = np.einsum("nki,nkj->ij", J, J)
+    if X_cov is None:
+        M = s2 * H
+    else:
+        S = s2 * np.eye(2) + A @ X_cov @ A.transpose(0, 2, 1)
+        M = np.einsum("nki,nkl,nlj->ij", J, S, J)
+    try:
+        Hi = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        return None, rms_px
+    return Hi @ M @ Hi, rms_px
+
+
 def locate(kp, P, K, D, xn_lim, p_prior, R_nC_prior, match_fn, max_range=MAX_RANGE_M, W=640, H=480):
     """One frame's camera pose from its features, by vision alone. The prior
     (camera position, R_nC) only picks the landmarks that should be in
@@ -220,6 +270,7 @@ def main():
     if a.max_sigma:
         keep = m["sigma_max"] < a.max_sigma
         P, Dm = P[keep], Dm[keep]
+    P_cov = m["cov"][keep] if a.max_sigma else m["cov"]
     print(f"{len(P)} landmarks in use")
     names = {a.rec} if a.rec else (recordings_for_job(a.job) if a.job else None)
     if a.data:
@@ -296,10 +347,17 @@ def main():
         p_fix, ok_fix = position_only(X, xn.astype(np.float64), r["R_nC"], F)
         if p_fix is not None:
             rec.update(err_fixed=(p_fix - r["p_cam"]).tolist(), inliers_fixed=int(ok_fix.sum()))
+        lm = [int(res["mm"][i][1]) for i in inl]
+        cov, rms_px = pose_covariance(X[inl], xn[inl], R_Cn_v, p_v, F)
+        cov_lm, _ = pose_covariance(X[inl], xn[inl], R_Cn_v, p_v, F, P_cov[lm], px_sigma=PX_SIGMA_KEYPOINT)
+        if cov is not None and cov_lm is not None:
+            # position 3 x 3 (m^2, NED) and heading variance (deg^2); residual-only and with the map's landmark covariance
+            rec.update(rms_px=round(rms_px, 3), cov_p=cov[:3, :3].round(8).tolist(), var_hdg=float(np.degrees(np.sqrt(cov[5, 5])) ** 2),
+                       cov_p_lm=cov_lm[:3, :3].round(8).tolist(), var_hdg_lm=float(np.degrees(np.sqrt(cov_lm[5, 5])) ** 2))
         rng = np.linalg.norm(X[inl] - p_v, axis=1)
         rec.update(ok=True, inliers=int(len(inl)), vision=p_v.tolist(), vision_hpr=res["hpr"], err_ned=err.tolist(), dR_ned_deg=rv.tolist(),
                    err_cam=(r["R_nC"].T @ err).tolist(),
-                   median_range=float(np.median(rng)), landmarks=[int(res["mm"][i][1]) for i in inl])
+                   median_range=float(np.median(rng)), landmarks=lm)
         out.append(rec)
 
     ok = [o for o in out if o["ok"]]
