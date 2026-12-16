@@ -1,4 +1,4 @@
-"""GR6 motor/pump/ultrasonic firmware - Raspberry Pi Pico (MicroPython)
+"""GR6 motor/pump firmware - Raspberry Pi Pico (MicroPython)
 
 Replaces drive/firmware/arduino/GR6_motor.ino. Same wire protocol (see
 drive/protocol.py) so the Pi side needs no changes beyond serial_port in
@@ -17,8 +17,11 @@ New for this board (see gr6_pins.py):
     this is what keeps 12V_PWR alive after the wake button is released.
   - PIN_MOTOR_STBY held high - the TB6612 driver chips (replacing the
     L298 module) are in standby until this is driven high.
-  - Ultrasonics moved from the Arduino's analog pins onto the
-    USR_1..USR_5 breakout (USR_6 spare, unused).
+  - Ultrasonics removed 2026-12-16 (sensors no longer fitted): each
+    unanswered ping blocked in time_pulse_us for the full timeout, which
+    held off the soft encoder IRQs long enough to read B late and count
+    backwards (~40% of counts lost at 0.2 m/s). The USR_1..USR_6
+    breakout pins stay defined in gr6_pins.py, unused.
   - PIN_PUMP2_EN defined and driven low (off) at startup for a future
     second pump/device - no command wired to it yet.
 """
@@ -27,11 +30,11 @@ import select
 import sys
 import time
 
-from machine import ADC, PWM, Pin, time_pulse_us
+from machine import ADC, PWM, Pin
 
 import gr6_pins as pins
 
-VERSION = "261211#2.GR6"
+VERSION = "261216#1.GR6"
 
 # ---- Power latch: first thing we do, full stop ----
 pwr_en = Pin(pins.PWR_12V_EN, Pin.OUT)
@@ -122,10 +125,6 @@ else:
 pump1_en = Pin(pins.PUMP1_EN, Pin.OUT)
 pump1_en.value(0)
 wp_state = 0
-
-# ---- Ultrasonic sensors: USR_1..USR_5, single-pin trigger+echo (SR04,
-# 3.3V-compatible) - USR_6 is spare, unused. ----
-ULTRASONIC_PINS = [pins.USR_1, pins.USR_2, pins.USR_3, pins.USR_4, pins.USR_5]
 
 # ---- Encoders ----
 LM_ENC_A = Pin(pins.LM_ENC_A, Pin.IN, Pin.PULL_UP)
@@ -268,8 +267,15 @@ if ENCODER_MODE == "ratio":
     RM_ENC_A.irq(trigger=Pin.IRQ_RISING, handler=_rm_enc_a_isr)
     RM_ENC_B.irq(trigger=Pin.IRQ_RISING, handler=_rm_enc_b_isr)
 else:
-    LM_ENC_A.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_lm_enc_a_isr_quadrature)
-    RM_ENC_A.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_rm_enc_a_isr_quadrature)
+    # hard=True: the handler runs in the real interrupt, within
+    # microseconds of the edge, instead of being queued until the VM next
+    # gets a chance (a blocking C call or a GC pause can hold soft IRQs
+    # off for milliseconds). This decode reads B when the handler RUNS,
+    # so any lateness beyond a quarter cycle (~6 ms at 0.3 m/s) flips the
+    # sign. The handlers only bump a small int - no allocation, so safe
+    # as hard IRQs.
+    LM_ENC_A.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_lm_enc_a_isr_quadrature, hard=True)
+    RM_ENC_A.irq(trigger=Pin.IRQ_RISING | Pin.IRQ_FALLING, handler=_rm_enc_a_isr_quadrature, hard=True)
 
 # ---- Control loop constants ----
 CTRL_LOOP_STEP_MS = 100
@@ -533,28 +539,6 @@ def send_long(field, v1, v2):
     print("%s %d %d" % (field, v1, v2))
 
 
-def send_ultrasonic(sensor):
-    pin_num = ULTRASONIC_PINS[sensor]
-    trig_pin = Pin(pin_num, Pin.OUT)
-    trig_pin.value(0)
-    time.sleep_us(2)
-    trig_pin.value(1)
-    time.sleep_us(10)
-    trig_pin.value(0)
-
-    echo_pin = Pin(pin_num, Pin.IN)
-    duration_us = time_pulse_us(echo_pin, 1, 13000)  # timeout ~2m, matches Arduino
-
-    if duration_us < 0:
-        d = -1
-    else:
-        d = (duration_us * 343) // 2000  # mm, two-way
-        if d > 2000 or d == 0:
-            d = -1
-
-    print("U%d %d" % (sensor, d))
-
-
 def user_command(cmd):
     """Parse one command line (see drive/protocol.py's encode_* for the
     wire format this must accept)."""
@@ -711,9 +695,7 @@ def send_telemetry():
         print("GO %d" % ctrlEnabled)
         if LM_stall_fault or RM_stall_fault:
             send_int("SF", LM_stall_fault, RM_stall_fault)
-    elif whichUpdate in (10, 11, 12, 13, 14):
-        send_ultrasonic(whichUpdate - 10)
-    elif whichUpdate == 15:
+    elif whichUpdate == 10:
         if whichControlUpdate == 1:
             send_float("Kp", LM_Kp, RM_Kp)
         elif whichControlUpdate == 2:
@@ -746,7 +728,7 @@ def send_telemetry():
         whichControlUpdate = 0 if whichControlUpdate >= 13 else whichControlUpdate
         whichControlUpdate += 1
 
-    whichUpdate = 0 if whichUpdate >= 15 else whichUpdate
+    whichUpdate = 0 if whichUpdate >= 10 else whichUpdate
     whichUpdate += 1
 
 
