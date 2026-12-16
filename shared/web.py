@@ -7,7 +7,7 @@ and nav links by hand each time (see ../ui-style.md).
 import re
 from pathlib import Path
 
-from flask import render_template
+from flask import abort, render_template
 from jinja2 import ChoiceLoader, FileSystemLoader
 
 from shared.config import load_config
@@ -121,4 +121,6 @@ def register_pages(app, pages_dir: Path, index_slug: str, context_providers: dic
 
     @app.route("/pages/<slug>")
     def _registered_page(slug):
+        if not any(s == slug for s, _title, _hidden in discover_pages(pages_dir)):
+            abort(404)  # e.g. an old bookmark to a removed page - not a server error
         return render(slug)
