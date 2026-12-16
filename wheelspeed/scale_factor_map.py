@@ -5,7 +5,7 @@ different on grass vs gravel, and may vary further with slope/ground
 condition even within one groundcover. This turns the single running
 value into a sparse 2D grid of per-cell running statistics, one cell
 per ScaleFactorTracker sample's own footprint (scale_factor_distance_m,
-usually 1m) - same sparse-dict-of-(i,j) shape as map-manager/grid.py's
+usually 1m) - same sparse-dict-of-(i,j) shape as the (since removed) map-manager/grid.py's
 MapGrid, since that already solved "grow a grid over an open-ended area
 without pre-allocating anything", just with a different payload per
 cell (running mean/stdev instead of log-odds occupancy).

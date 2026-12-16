@@ -98,7 +98,7 @@ frame_writer = recording.FrameWriter()
 trigger = RecordingTrigger(service_cfg["linger_s"])
 
 _lock = threading.RLock()
-_manual = False           # in-memory only, starts off - same as map-manager's switch
+_manual = False           # in-memory only, starts off - like the other services' logging switches
 _guard_tripped = False
 _free_bytes = None
 _current = None           # the open recording's state dict, or None

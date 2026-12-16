@@ -65,9 +65,6 @@ def parse_line(line: str) -> dict:
         if tag == "GO" and len(parts) == 2:
             return {"ctrl_enabled": int(parts[1])}
 
-        if len(tag) == 2 and tag[0] == "U" and tag[1].isdigit() and len(parts) == 2:
-            return {f"ultrasonic_{tag[1]}_mm": int(parts[1])}
-
         if tag in ALL_TUNING_PARAMS and len(parts) == 3:
             if tag in SCALED_TUNING_PARAMS:
                 left, right = int(parts[1]) / 100.0, int(parts[2]) / 100.0

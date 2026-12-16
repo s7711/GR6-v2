@@ -2,7 +2,7 @@
 services on this machine to consume — the future `navigate`, `jobs`,
 a wheelspeed-GAD sender, `safety`. Same shape as `oxts-nav`'s
 `nav_feed.py` — see drive-prd.md ("Feed naming") for why this is one
-feed (`drive_feed`) covering motors/encoders/pump/ultrasonics together,
+feed (`drive_feed`) covering motors/encoders/pump together,
 not split by concern.
 
 Just a thin name for shared/feed_server.py's generic FeedServer — kept

@@ -82,11 +82,6 @@ services exist so far:
   (e.g. "water the whole garden"), the outer wrapper `jobs` doesn't
   itself provide. Field-proven completing a full multi-job round
   end-to-end. See `missions/missions-prd.md`.
-- **`map-manager`** — builds and persists a single, garden-wide
-  occupancy grid from the ultrasonic sensors and live GNSS/INS pose,
-  gated on accuracy thresholds — a first step towards route planning
-  beyond simply retracing a recorded path. See
-  `map-manager/map-manager-prd.md`.
 - **`viewer`** — a generic cross-app log browser/plotter: auto-discovers
   any service's `data/logs/` folder with no per-app registration,
   overlays quantities from multiple files/services on one chart. The
@@ -95,8 +90,9 @@ services exist so far:
 
 See "Suggested migration order" in `top-prd.md` for the order these
 were built in and what's still to come (`safety`, built on top of
-`navigate`/`jobs`; camera/ArUco bore-sight calibration; a route planner
-that reads `map-manager`'s grid).
+`navigate`/`jobs`; camera/ArUco bore-sight calibration). `map-manager`
+(an occupancy grid from the ultrasonics) was removed with the
+ultrasonics on 2026-12-16 - they never gave useful data.
 
 ## Architecture
 
@@ -140,7 +136,6 @@ python wheelspeed/app.py
 python waterbutt/app.py
 python jobs/app.py
 python missions/app.py
-python map-manager/app.py
 python viewer/app.py
 ```
 

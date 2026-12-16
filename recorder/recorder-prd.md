@@ -162,10 +162,10 @@ systemd unit, port 8014. It's a one-way consumer of the oxts-nav,
 drive and navigate feeds and the camera frames. It never sends
 commands.
 
-map-manager is separate. It keeps the fixed map origin and the grid
-code, and later holds the maps derived from recordings (coverage, the
-experience map, the 3D map). The recorder's squares use that same
-origin, so the album and the maps line up.
+The recorder's squares use the site's fixed map origin (top-level
+`map_origin_lat/lon` in config; it used to live in map-manager, removed
+2026-12-16), so the album and the maps line up. Maps derived from
+recordings live in vision-maps.
 
 ## Open
 

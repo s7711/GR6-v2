@@ -190,9 +190,9 @@ but Ben found it isn't one constant: it's noticeably different on grass
 (~1.2) vs the gravel path it was tuned on (~1.0), and may vary further
 with slope/ground condition even within one groundcover. `scale_factor_map.py`
 turns this into a sparse 2D grid (`ScaleFactorMap`, same
-sparse-dict-of-(i,j)-cell shape as `map-manager/grid.py`'s `MapGrid`,
-same fixed reference frame - `map-manager`'s own `map_origin_lat/lon` -
-so the two grids stay directly comparable), one cell per
+sparse-dict-of-(i,j)-cell shape as the old `map-manager/grid.py`'s
+`MapGrid`, relative to the site's fixed `map_origin_lat/lon` (top-level
+config; map-manager itself was removed with the ultrasonics 2026-12-16)), one cell per
 `scale_factor_distance_m` (1m) of travel, holding a running mean/stdev
 via Welford's algorithm with `n` capped at `scale_factor_map_max_n`
 (config) - below the cap it's an honest shrinking-uncertainty sample

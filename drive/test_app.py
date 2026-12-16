@@ -134,11 +134,6 @@ class DriveAppTestCase(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b"Kp", resp.data)
 
-    def test_ultrasonics_page_renders(self):
-        resp = self.client.get("/pages/ultrasonics")
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn(b"wedge-0", resp.data)
-
     def test_config_page_shows_serial_port(self):
         resp = self.client.get("/pages/config")
         self.assertEqual(resp.status_code, 200)

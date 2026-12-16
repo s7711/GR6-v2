@@ -64,7 +64,6 @@ framework decisions locally.
 | Text "measurement" readouts (speed, heading) | Custom small stat component — label + large number + unit, built once, reused everywhere (e.g. a `card` with large text) |
 | Real-time scrolling graphs | **uPlot** — small footprint, built for fast-updating time series. Not Chart.js (works, but heavier/janks more at high update rates); not attached to this choice, can swap later if needed |
 | Camera view | Plain `<img>` pointed at the MJPEG stream endpoint — no library needed |
-| Robot overview / ultrasonic "parking sensor" diagram | Custom SVG/canvas widget, hand-built (no framework provides this) — define the visual language once (robot outline + sensor arcs, colour = distance via the `success`/`warning`/`danger` scale above) and share it across any service that needs it |
 | Service/page icons | Each service supplies its own `icon.<ext>` (see `manager/manager-prd.md`); lookup is format-agnostic (SVG or bitmap), so a starter hand-coded SVG can be swapped for a nicer bitmap later without any code change; reused in that service's own header where useful |
 
 - Graph update rate: target **2Hz** for real-time scrolling graphs,

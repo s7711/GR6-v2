@@ -1,5 +1,5 @@
 """GR6-v2 drive: talks to the motor-controller microcontroller over USB
-serial — motor velocity, water pump, ultrasonic ranges, encoder/PID
+serial — motor velocity, water pump, encoder/PID
 telemetry — plus a small web UI (manual jog, tuning, config) and a
 Unix-socket feed for other services to consume.
 

@@ -31,10 +31,6 @@ class TestParseLine(unittest.TestCase):
     def test_control_enabled(self):
         self.assertEqual(protocol.parse_line("GO 4"), {"ctrl_enabled": 4})
 
-    def test_ultrasonic(self):
-        self.assertEqual(protocol.parse_line("U0 450"), {"ultrasonic_0_mm": 450})
-        self.assertEqual(protocol.parse_line("U4 -1"), {"ultrasonic_4_mm": -1})
-
     def test_tuning_scaled(self):
         self.assertEqual(protocol.parse_line("Kp 100 100"), {"tuning_Kp_L": 1.0, "tuning_Kp_R": 1.0})
 

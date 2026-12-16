@@ -236,12 +236,11 @@ general-purpose sysadmin tool.
    QC marker check and a tank-level estimate that gate `jobs`'/`missions`'
    own fill steps. `jobs` calls this service's `/go`/`/stop` rather than
    reimplement the valve timing.
-9. `map-manager` — **done, see `map-manager/map-manager-prd.md`**, a
-   garden-wide occupancy grid built from the ultrasonic sensors and live
-   GNSS/INS pose, prompted by a recurring pain point: no way to plan a
-   route back to the water butt other than retracing the outbound path.
-   First slice only (the grid itself) — a path planner that actually
-   reads it, and a human override-editing UI, are still to come.
+9. `map-manager` — **removed 2026-12-16**. It built a garden-wide
+   occupancy grid from the ultrasonic sensors, which never gave useful
+   data; both went (the unanswered pings were also costing encoder
+   counts - see drive-prd.md). Obstacle sensing is a next-robot problem.
+   The fixed map origin it held is now top-level config.
 10. `viewer` — **done, see `viewer/viewer-prd.md`**, a generic
     cross-app log browser/plotter that auto-discovers any service's
     `data/logs/` folder with no per-app registration, superseding
@@ -249,8 +248,7 @@ general-purpose sysadmin tool.
 
 Still to come: `safety` (item 4, above); camera/ArUco bore-sight
 calibration (flagged in `aruco-prd.md` as the likely dominant error
-source in marker position accuracy, never actually done); a route
-planner built on `map-manager`'s grid.
+source in marker position accuracy, never actually done).
 
 ## Out of Scope (at this level)
 

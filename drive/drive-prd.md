@@ -7,7 +7,7 @@
 The robot needs a service that talks to the motor-controller microcontroller
 (currently an Arduino, moving to a Raspberry Pi Pico once the new PCB is
 fitted) over serial: sending motor speed and water-pump commands, and
-reading back encoder counts, ultrasonic ranges, and control-loop
+reading back encoder counts and control-loop
 diagnostics. Nothing in this repo does that yet — GR6-v1 had this logic
 mixed into one process alongside path-following and everything else (see
 Prior art). This service is the low-level "make the wheels/pump do what
@@ -145,7 +145,6 @@ round-robin roughly every 10ms:**
 | `WP <0\|1>` | Current pump state. |
 | `GO <n>` | Control-loop ramp state (0 = disabled). |
 | `SF <left> <right>` | Stall cutoff latched (1) per side (Pico firmware 261128+). Sent when it trips, every telemetry cycle while set, and once as `SF 0 0` when a stop clears it. |
-| `U0`…`U4 <mm>` | Ultrasonic range per sensor, mm; `-1` means no echo/out of range. |
 | `Kp`/`Ki`/.../`Version` | Echo of current tuning constants and firmware version string, for confirming what's actually running. |
 
 Note: GR6-v1's `motors.py` expected a tag `EA` for the filtered
@@ -174,11 +173,7 @@ written against.
   (Set velocity / Filtered velocity / Error / Integrated error /
   Differential error / Motor output, per wheel — reproduces GR6-v1's
   `motors.html` chart, ported to uPlot per `ui-style.md` rather than
-  Chart.js), an Ultrasonics page (the robot-outline sensor diagram
-  `ui-style.md` already specifies — colour via success/warning/danger
-  thresholds, built here first since `drive` is the only current
-  consumer; promote to `shared/` if a second service ever needs it,
-  same pattern as `ncom-strings.js`), and a read-only Config page
+  Chart.js), and a read-only Config page
   (mirrors `camera`'s Config page).
 - Cross-service consumption: future services (`navigate`, a
   wheelspeed-GAD sender, `safety`) will need this telemetry without
@@ -240,9 +235,9 @@ wrong shape for what's ultimately a safety mechanism. Instead:
   at policy for them."
 
 ### Feed naming: one `drive_feed`, not split by sensor vs. actuator
-Motors, encoders, pump, and ultrasonics are all wired to the same
+Motors, encoders and pump are all wired to the same
 microcontroller and read over the same serial link — whichever service
-owns that port owns all of it, splitting ultrasonics into a separate
+owns that port owns all of it, splitting sensors into a separate
 process would just mean two processes fighting over one port, or one
 relaying to the other for no real gain today. The service stays named
 `drive` and the feed is just called `drive_feed`, same as `oxts-nav`'s
@@ -302,13 +297,15 @@ Kp, Id, Am and Kb are unchanged. A wheel-speed ripple of about
 ±0.02 m/s was the same with every set of gains, so it is not the
 controller.
 
-### Ultrasonics: telemetry only, not acted on, for now
-Per your plan (map first, then assess ultrasonic consistency against
-it, then build `safety`), `drive` just publishes the five raw ranges
-(and the `-1`/no-echo case as a distinct value, not silently dropped) —
-it does not stop or slow the motors based on them. That decision
-belongs to the future `safety` service once the sensors are actually
-trusted.
+### Ultrasonics: removed (2026-12-16)
+The five SR04 ultrasonics never gave useful data and are no longer
+connected. Worse, each unanswered ping blocked the Pico in
+`time_pulse_us` for its full timeout, which held off the (then soft)
+encoder interrupts long enough to lose ~40% of encoder counts at
+0.2 m/s. Firmware 261216#1 removed them (and made the encoder IRQs
+hard); the `U0`-`U4` telemetry, the Ultrasonics page and `map-manager`
+(the occupancy grid built from them) went with it. Obstacle sensing is
+a next-robot problem.
 
 ### Pump control: simple on/off, exposed alongside drive commands
 No timed/volume-based dosing logic here — that's a `jobs`-layer
@@ -416,7 +413,7 @@ drive:
   stub) with a fake clock, rather than real `time.sleep()` — the 500ms
   window shouldn't make the test suite slow.
 - Real hardware needed to validate: actual motor response, encoder
-  counts-per-metre, ultrasonic sensor behaviour, and the joystick UI
+  counts-per-metre and the joystick UI
   end-to-end — can't be faked meaningfully.
 
 ## Debug logging (added 2026-08-31)
@@ -509,9 +506,8 @@ manager starts on boot.
 
 - Path-following / waypoint navigation — future `navigate` service.
 - Job sequencing / scripting — future `jobs` service.
-- Obstacle-avoidance decisions from ultrasonic (or any future vision)
-  data — future `safety` service; `drive` only publishes raw sensor
-  values.
+- Obstacle avoidance — no obstacle sensors on this robot (the
+  ultrasonics were removed 2026-12-16).
 - Sending wheelspeed GAD updates to the xNAV650 — logged as its own
   future item in `top-prd.md`; needs `drive`'s encoder telemetry to
   exist first, but the GAD-sending itself is a separate consumer

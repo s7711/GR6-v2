@@ -120,27 +120,6 @@ actually act on. Reproduces GR6-v1's equivalent tuning graph. Watch
 these while adjusting a constant above — that's the actual point of
 this page.
 
-## Ultrasonics page
-
-A top-down diagram of the five ultrasonic sensors' current readings —
-green (clear, &ge;600mm), amber (getting close, 200&ndash;599mm), red
-(near, &lt;200mm), or grey ("no echo" — this can mean a genuinely clear
-path *or* a sensor angle/surface that just doesn't reflect well; the
-two aren't distinguishable from this reading alone).
-
-Sensor ids (`U0`&ndash;`U4`) match the firmware's own numbering, not
-renumbered for this page:
-
-- **U0** — front-left, facing forward
-- **U1** — front-right, facing forward
-- **U2** — back-right, facing right
-- **U4** — back-left, facing left
-- **U3** — back-centre, facing backward
-
-Not currently used for any automatic obstacle-avoidance — that's
-future work, once these are trusted (see drive-prd.md). This page
-exists purely so you can judge how well they're actually working.
-
 ## Config page
 
 A read-only summary of `drive`'s configuration — serial port, wheel

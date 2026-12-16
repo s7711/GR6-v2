@@ -46,12 +46,10 @@ drive_cfg = cfg["services"]["drive"]
 oxtsnav_cfg = cfg["services"]["oxts-nav"]
 xnav_ip = cfg["xnav_ip"]
 
-# Same fixed reference frame as map-manager's own persistent grid (see
-# map-manager/app.py's "Reference frame") - not this service's own
-# setting, so both grids stay directly comparable/overlayable.
-map_manager_cfg = cfg["services"]["map-manager"]
-MAP_ORIGIN_LAT = map_manager_cfg["map_origin_lat"]
-MAP_ORIGIN_LON = map_manager_cfg["map_origin_lon"]
+# The site's fixed local map frame (top-level config, shared with the
+# recorder's squares) - not this service's own setting.
+MAP_ORIGIN_LAT = cfg["map_origin_lat"]
+MAP_ORIGIN_LON = cfg["map_origin_lon"]
 SCALE_FACTOR_MAP_PATH = DATA_DIR / "scale_factor_map.json"
 
 app = Flask(__name__)
@@ -297,7 +295,7 @@ def _save_scale_factor_map():
     tmp_path = SCALE_FACTOR_MAP_PATH.with_suffix(".json.tmp")
     with open(tmp_path, "w") as f:
         json.dump(scale_factor_map.dump_state(), f)
-    tmp_path.replace(SCALE_FACTOR_MAP_PATH)  # atomic — same reasoning as map-manager's _save_grid
+    tmp_path.replace(SCALE_FACTOR_MAP_PATH)  # atomic — write-then-rename, so a crash never leaves a half-written file
     scale_factor_map.dirty = False
 
 
