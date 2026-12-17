@@ -58,7 +58,7 @@ services exist so far:
   scanner, per-BSSID signal-strength logging, and a per-interface
   "recovery" safety net (an unconfirmed change auto-reverts) so a bad
   wifi/IP edit doesn't require physical access to undo.
-- **`wheelspeed`** — sends per-wheel GAD speed/velocity aiding updates to
+- **`wheelspeed`** — sends a GAD wheelspeed aiding update (axle centre, map-scaled) to
   the xNAV650 from `drive`'s filtered wheel-velocity telemetry, with
   both `GadSpeed` and `GadVelocity` message types implemented,
   config-selectable, plus a live-togglable on/off switch and a

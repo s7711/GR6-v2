@@ -48,9 +48,47 @@ naming into `aruco`'s own name, so it isn't carried in here either
   (feeding the INS its own resolved velocity back as if it were an
   independent measurement).
 - **Sent to the xNAV650**: one `GadVelocity` or `GadSpeed` packet per
-  wheel (config-selectable, see "GadVelocity vs GadSpeed" below), each
-  with its own lever arm (IMU → wheel, IMU frame) and scale factor.
-  Stream IDs unchanged from GR6-v1: **133** (left), **134** (right).
+  drive reading (config-selectable, see "GadVelocity vs GadSpeed"
+  below) at the axle centre (`lever_arm_i`, IMU → axle centre, IMU
+  frame), carrying the mean of the two wheels' speeds times the scale
+  from the scale-factor map. Stream ID **133**. (Until 2026-12-17: one
+  packet per wheel at each wheel's own lever arm, streams 133/134 - see
+  "Single axle-centre update".)
+
+### Single axle-centre update (2026-12-17)
+
+After the encoder count loss was fixed (Pico firmware 261216#1), the
+2026-12-17 drives on concrete, gravel and grass gave, against the RTK
+INS: forward-speed residual 3.8 cm/s rms (lag within noise);
+scale (true ÷ wheel, with `counts_per_metre` 268) concrete 1.009,
+grass 0.977, gravel 0.885; axle centre 8.3 cm behind the IMU (CAD 8.4);
+and an **effective track of 0.35 m against 0.42 m geometric** - the
+wheels skid in turns. Per-wheel velocities at the true wheel positions
+therefore imply a yaw rate ~20% too high in every turn. The mean of the
+two wheels is the axle centre's forward speed whatever the turn rate,
+so one update there avoids the track question entirely and leaves yaw
+to the gyros (Ben's choice, over per-wheel updates at the effective
+half-track).
+
+**Always on, map-scaled** (Ben, 2026-12-17): GAD is sent whenever the
+switch is on, with GNSS or without, rather than only when "lost". The
+scale is the scale-factor map cell's mean once it has
+`scale_factor_map_min_n` samples, otherwise `default_scale` (1.0, the
+hard-surface-correct value). The map keeps learning only from
+GNSS-velocity-gated samples (below), so it never learns from a solution
+the wheels themselves are steering. With GNSS on, the feedback has the
+right fixed point: GNSS velocity (~2 cm/s) far outweighs the wheels, so
+the INS velocity the map learns from is ~w·(wheel·scale) + (1-w)·truth
+with w ≈ 0.04, and the only self-consistent scale is the true one -
+feedback slows convergence slightly but doesn't bias it. No extra
+hold-off after GNSS returns: the Filt innovations' peak-hold already
+covers the lingering upset (Ben: keep it simple).
+
+**Rate and variance unchanged**: one update per drive reading (~10 Hz
+since 261216#1) at `VELOCITY_VAR_IMU` 0.01 (sd 10 cm/s). The residual is
+correlated (variance of 1 s means ~4.9x the white-noise value), so the
+1 s mean's real error is ~2.7 cm/s; ten updates a second at 10 cm/s,
+treated as white, are worth ~3.2 cm/s - about right.
 
 ### GadVelocity vs GadSpeed
 
@@ -86,12 +124,9 @@ wheelspeed:
   port: 8008
   web_ui: true
   gad_type: GadVelocity   # or GadSpeed - see "GadVelocity vs GadSpeed" above
-  left_wheel:
-    lever_arm_i: [0.0, 0.0, 0.0]   # IMU -> left wheel, IMU frame, metres - MEASURE AND SET
-    scale: 1.0                      # fudge factor on top of drive's own m/s velocity; normally 1.0
-  right_wheel:
-    lever_arm_i: [0.0, 0.0, 0.0]   # IMU -> right wheel, IMU frame, metres - MEASURE AND SET
-    scale: 1.0
+  lever_arm_i: [0.0, 0.0, 0.0]   # IMU -> axle centre, IMU frame, metres - MEASURE AND SET
+  default_scale: 1.0             # where the scale-factor map cell has < scale_factor_map_min_n samples
+  scale_factor_map_min_n: 3
 ```
 
 `xnav_ip` (top-level) and `oxts-nav.hpr_ib` (IMU-to-body mounting) are
@@ -102,12 +137,8 @@ measuring on the real robot before this is trustworthy aiding data**,
 same caveat `aruco`'s `camera_extrinsics` has for its own unmeasured
 bore-sight.
 
-Scale is per-wheel (not one shared value) — Ben's call, even though in
-practice both wheels are likely close to the same value, since
-`drive`'s velocity is already correctly scaled to m/s (via
-`counts_per_metre`), this is a pure calibration fudge-factor on top of
-an already-correct unit conversion, and there's no reason the two
-wheels' small residual errors would be identical.
+Until 2026-12-17 the scale was per-wheel and fixed in config; it is now
+one value from the scale-factor map (see "Single axle-centre update").
 
 ### Update rate / timing — resolved with Ben, 2026-07-27
 
@@ -179,7 +210,7 @@ forward_mps = Vn * cos(Heading) + Ve * sin(Heading)
 same convention already used throughout `aruco`/`navigate`.)
 
 A separate **Config** page shows the current configuration read-only (
-`gad_type`, both wheels' lever arms and scales) — same convention as
+`gad_type`, the axle-centre lever arm, the default scale) — same convention as
 every other service's Config page: a plain table plus a note that
 values are changed via the manager's Config page, not here.
 
@@ -202,9 +233,12 @@ a separate "learning vs trusted" state machine or a residual-based
 retrigger (which risks not being independent of the very estimate it's
 checking).
 
-Deliberately not wired into `gad_wheelspeed.py` - same "observe first"
-reasoning as `scale_factor.py`'s own history. The map is built
-unconditionally, independent of the GAD switch.
+Wired into the GAD scale since 2026-12-17 (`ScaleFactorMap.scale_at()`,
+see "Single axle-centre update"). The map is built unconditionally,
+independent of the GAD switch. The map built before 2026-12-16 (the
+backfill below and everything learned since) was discarded on
+2026-12-17: it was all learned from encoder counts that were being lost
+(see the Pico firmware 261216#1 notes), so a fresh one starts then.
 
 **GNSS-quality gate** (`scale_factor_gate.py`): once the map is ever
 fed back into GAD, the wheel-vs-INS comparison stops being independent
@@ -252,10 +286,10 @@ colour per layer).
 ## Implementation Decisions
 
 - `GadWheelspeed` (in `gad_wheelspeed.py`) owns only the GAD-sending
-  logic — construction, per-wheel packet building/sending, packet
+  logic — construction, packet building/sending, packet
   count. It does not read any feed itself; `app.py`'s update loop reads
   `drive`'s and `oxts-nav`'s feeds and calls `update(gps_week,
-  gps_seconds, left_mps, right_mps)`, same separation of concerns as
+  gps_seconds, left_mps, right_mps, scale)`, same separation of concerns as
   `aruco`'s `GadSender.send(...)` (aruco's detection loop, not `gad.py`
   itself, reads the nav feed).
 - The IMU-frame rotation (`hpr_to_dcm`) is reused directly from
@@ -292,7 +326,7 @@ colour per layer).
 
 - GAD-aruco-style stream-ID/output rethinking — Ben: "we didn't use
   GAD-aruco, maybe we should, but we can drop that for now." Stream IDs
-  133/134 kept exactly as GR6-v1 had them.
+  133/134 kept exactly as GR6-v1 had them (only 133 used since 2026-12-17).
 - Editing `gad_type`/lever-arms/scale from within this service's own
   page — config-only, same convention as every other service.
 - Any control-loop or safety interaction with `drive` — this service

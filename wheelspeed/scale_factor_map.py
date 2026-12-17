@@ -10,9 +10,9 @@ MapGrid, since that already solved "grow a grid over an open-ended area
 without pre-allocating anything", just with a different payload per
 cell (running mean/stdev instead of log-odds occupancy).
 
-Deliberately NOT wired into gad_wheelspeed.py yet - same "observe
-first" reasoning as scale_factor.py's own docstring. Building the map
-is independent of the GAD switch (see app.py) so it keeps learning (or
+Used for the GAD scale since 2026-12-17 (scale_at(), below - see
+wheelspeed-prd.md's "Scale-factor map"). Building the map is
+independent of the GAD switch (see app.py) so it keeps learning (or
 not - see the gating note below) regardless of whether GAD is being
 sent at all.
 
@@ -64,6 +64,14 @@ class ScaleFactorMap:
             return None
         stdev = math.sqrt(entry["m2"] / entry["n"]) if entry["n"] > 1 else None
         return {"n": entry["n"], "mean": entry["mean"], "stdev": stdev, "t": entry["t"]}
+
+    def scale_at(self, north, east, min_n, default):
+        """(scale, from_map) for the GAD update at this position: the
+        cell's mean once it has at least min_n samples, else default."""
+        entry = self._cells.get(self._index(north, east))
+        if entry is None or entry["n"] < min_n:
+            return default, False
+        return entry["mean"], True
 
     def stats(self):
         return {"cells": len(self._cells)}

@@ -29,24 +29,14 @@
           <td class="text-body-secondary small">GadVelocity or GadSpeed — see wheelspeed-prd.md.</td>
         </tr>
         <tr>
-          <th scope="row">Left wheel lever arm</th>
-          <td>{{ left_lever_arm_i }}</td>
-          <td class="text-body-secondary small">IMU &rarr; left wheel, IMU frame, metres.</td>
+          <th scope="row">Lever arm</th>
+          <td>{{ lever_arm_i }}</td>
+          <td class="text-body-secondary small">IMU &rarr; axle centre, IMU frame, metres. One update, mean of both wheels.</td>
         </tr>
         <tr>
-          <th scope="row">Left wheel scale</th>
-          <td>{{ left_scale }}</td>
-          <td class="text-body-secondary small">Fudge factor on drive's own m/s velocity — normally 1.0.</td>
-        </tr>
-        <tr>
-          <th scope="row">Right wheel lever arm</th>
-          <td>{{ right_lever_arm_i }}</td>
-          <td class="text-body-secondary small">IMU &rarr; right wheel, IMU frame, metres.</td>
-        </tr>
-        <tr>
-          <th scope="row">Right wheel scale</th>
-          <td>{{ right_scale }}</td>
-          <td class="text-body-secondary small">Fudge factor on drive's own m/s velocity — normally 1.0.</td>
+          <th scope="row">Default scale</th>
+          <td>{{ default_scale }}</td>
+          <td class="text-body-secondary small">Used where the scale-factor map has fewer than {{ scale_factor_map_min_n }} samples in the cell.</td>
         </tr>
       </tbody>
     </table>

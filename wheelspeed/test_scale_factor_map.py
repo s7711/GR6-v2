@@ -74,6 +74,18 @@ class TestScaleFactorMap(unittest.TestCase):
         self.assertEqual(reloaded.cell(10.0, -3.0), m.cell(10.0, -3.0))
         self.assertFalse(reloaded.dirty)
 
+    def test_scale_at_uses_default_until_the_cell_has_min_n_samples(self):
+        m = ScaleFactorMap(cell_size_m=1.0, max_n=30)
+        self.assertEqual(m.scale_at(0.0, 0.0, min_n=3, default=1.0), (1.0, False))
+        m.update(0.0, 0.0, 0.88)
+        m.update(0.0, 0.0, 0.89)
+        self.assertEqual(m.scale_at(0.0, 0.0, min_n=3, default=1.0), (1.0, False))
+        m.update(0.0, 0.0, 0.885)
+        scale, from_map = m.scale_at(0.0, 0.0, min_n=3, default=1.0)
+        self.assertTrue(from_map)
+        self.assertAlmostEqual(scale, 0.885)
+        self.assertEqual(m.scale_at(5.0, 5.0, min_n=3, default=1.0), (1.0, False))
+
     def test_all_cells_reports_centres_and_stats(self):
         m = ScaleFactorMap(cell_size_m=2.0, max_n=30)
         m.update(5.0, -3.0, 1.2, t=100.0)  # -> cell (2, -2) 4m,-4m ... 6m,-2m grid depending on rounding

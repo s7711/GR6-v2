@@ -1,5 +1,8 @@
-"""Sends per-wheel speed/velocity aiding data to the xNAV650 as GAD
-(Generic Aiding Data) updates. Ported from GR6-v1's gad_wheelspeed.py —
+"""Sends wheelspeed aiding data to the xNAV650 as GAD (Generic Aiding
+Data) updates - one update at the axle centre, carrying the mean of the
+two wheels' speeds (since 2026-12-17; was one update per wheel at each
+wheel's own lever arm - see wheelspeed-prd.md's "Single axle-centre
+update" for why). Ported from GR6-v1's gad_wheelspeed.py —
 see wheelspeed-prd.md for what changed and why (mainly: config-driven
 rather than a runtime command, and reads already-in-m/s wheel velocity
 from drive's feed rather than raw encoder counts).
@@ -15,9 +18,9 @@ import oxts_sdk
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "aruco"))
 from coords import hpr_to_dcm  # noqa: E402
 
-# Stream IDs, unchanged from GR6-v1 — arbitrary OxTS aiding-stream identifiers.
-LEFT_STREAM_ID = 133
-RIGHT_STREAM_ID = 134
+# Stream ID - GR6-v1's left-wheel stream, kept for the single
+# axle-centre update (134, the old right-wheel stream, is now unused).
+STREAM_ID = 133
 
 # Fixed parameters, unchanged from GR6-v1 — not exposed in config, see
 # wheelspeed-prd.md's "Config" section.
@@ -31,30 +34,25 @@ LEVER_ARM_VAR = [0.001, 0.001, 0.001]  # ~3cm, both message types
 
 
 class GadWheelspeed:
-    def __init__(
-        self, xnav_ip, hpr_ib_deg, gad_type,
-        left_lever_arm_i, left_scale, right_lever_arm_i, right_scale,
-    ):
+    def __init__(self, xnav_ip, hpr_ib_deg, gad_type, lever_arm_i):
         self._handler = oxts_sdk.GadHandler()
         self._handler.set_encoder_to_bin()
         self._handler.set_output_mode_to_udp(xnav_ip)
         self._c_ib = hpr_to_dcm(*hpr_ib_deg)
         self.gad_type = gad_type  # "GadVelocity" or "GadSpeed" — see wheelspeed-prd.md
-        self.left_lever_arm_i = left_lever_arm_i
-        self.left_scale = left_scale
-        self.right_lever_arm_i = right_lever_arm_i
-        self.right_scale = right_scale
+        self.lever_arm_i = lever_arm_i  # IMU -> axle centre, IMU frame
         self.packets_sent = 0
 
-    def update(self, gps_week, gps_seconds, left_mps, right_mps):
-        """Sends one GAD packet per wheel — left_mps/right_mps already in
-        m/s (drive's own filtered wheel velocity), signed +forward/-back."""
+    def update(self, gps_week, gps_seconds, left_mps, right_mps, scale):
+        """Sends one GAD packet: scale * the mean of left_mps/right_mps
+        (drive's own filtered wheel velocities, m/s, signed
+        +forward/-back). The mean is the axle centre's forward speed
+        whatever the turn rate, so the wheels' effective track (narrower
+        than the geometric one, from skid in turns) never comes into it."""
         try:
-            left_velocity = left_mps * self.left_scale
-            right_velocity = right_mps * self.right_scale
+            velocity = scale * (left_mps + right_mps) / 2
             send = self._send_speed if self.gad_type == "GadSpeed" else self._send_velocity
-            send(LEFT_STREAM_ID, left_velocity, self.left_lever_arm_i, gps_week, gps_seconds)
-            send(RIGHT_STREAM_ID, right_velocity, self.right_lever_arm_i, gps_week, gps_seconds)
+            send(STREAM_ID, velocity, self.lever_arm_i, gps_week, gps_seconds)
         except Exception:
             logging.exception("[wheelspeed] Failed to send GAD update")
 

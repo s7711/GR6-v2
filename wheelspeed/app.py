@@ -1,5 +1,5 @@
-"""GR6-v2 wheelspeed: sends per-wheel GAD speed/velocity aiding updates
-to the xNAV650 from drive's filtered wheel-velocity telemetry, and
+"""GR6-v2 wheelspeed: sends a GAD velocity aiding update (axle centre,
+mean of both wheels, scale from scale_factor_map.py) to the xNAV650 from drive's filtered wheel-velocity telemetry, and
 shows a live chart/numeric page comparing each wheel's speed against
 the INS's own forward body-frame velocity (display only, never sent as
 aiding — see velocity.py). See wheelspeed-prd.md for the requirements
@@ -60,11 +60,7 @@ sock = Sock(app)
 drive_client = FeedClient(drive_cfg["drive_feed_socket"], default={})
 nav_client = FeedClient(oxtsnav_cfg["nav_feed_socket"], default={"nav": {}, "status": {}, "connection": {}})
 
-gad_wheelspeed = GadWheelspeed(
-    xnav_ip, oxtsnav_cfg["hpr_ib"], service_cfg["gad_type"],
-    service_cfg["left_wheel"]["lever_arm_i"], service_cfg["left_wheel"]["scale"],
-    service_cfg["right_wheel"]["lever_arm_i"], service_cfg["right_wheel"]["scale"],
-)
+gad_wheelspeed = GadWheelspeed(xnav_ip, oxtsnav_cfg["hpr_ib"], service_cfg["gad_type"], service_cfg["lever_arm_i"])
 
 # Live, persisted on/off switch for whether GAD is actually sent — see
 # gad_switch.py for why this is a side-file, not config.yaml.
@@ -141,6 +137,7 @@ _state = {
     "left_ins_mps": None, "right_ins_mps": None,
     "left_counts_s": None, "right_counts_s": None,
     "gad_enabled": False,
+    "gad_scale": None, "gad_scale_from_map": None,
 }
 
 
@@ -161,6 +158,16 @@ def _wheel_ins_mps(nav):
     left = wheel_forward_velocity(nav["Vn"], nav["Ve"], nav["Heading"], nav["Wz"], wheel_base_m, "left")
     right = wheel_forward_velocity(nav["Vn"], nav["Ve"], nav["Heading"], nav["Wz"], wheel_base_m, "right")
     return left, right
+
+
+def _gad_scale(nav):
+    """(scale, from_map) at the robot's current position - see
+    ScaleFactorMap.scale_at(). The default when there's no position yet."""
+    lat, lon = nav.get("Lat"), nav.get("Lon")
+    if lat is None or lon is None:
+        return service_cfg["default_scale"], False
+    north, east, _down = lla_to_ned(math.degrees(lat), math.degrees(lon), 0.0, MAP_ORIGIN_LAT, MAP_ORIGIN_LON, 0.0)
+    return scale_factor_map.scale_at(north, east, service_cfg["scale_factor_map_min_n"], service_cfg["default_scale"])
 
 
 def _update_loop():
@@ -197,6 +204,7 @@ def _update_loop():
         left_ins_mps, right_ins_mps = _wheel_ins_mps(nav)
 
         gad_enabled = gad_switch.enabled()
+        gad_scale, gad_scale_from_map = _gad_scale(nav)
         is_new_reading = fv_timestamp is not None and fv_timestamp != last_fv_timestamp
         if (
             gad_enabled and is_new_reading and last_fv_timestamp is not None
@@ -209,7 +217,7 @@ def _update_loop():
             machine_time = midpoint_time(last_fv_timestamp, fv_timestamp)
             gps_time = machine_time_to_gps(machine_time, connection.get("timeOffset"))
             if gps_time is not None:
-                gad_wheelspeed.update(gps_time[0], gps_time[1], left_mps, right_mps)
+                gad_wheelspeed.update(gps_time[0], gps_time[1], left_mps, right_mps, gad_scale)
         if is_new_reading:
             last_fv_timestamp = fv_timestamp
 
@@ -239,6 +247,8 @@ def _update_loop():
                 "right_counts_s": drive_state.get("RM_vel_filt"),
                 "packets_sent": gad_wheelspeed.packets_sent,
                 "gad_enabled": gad_enabled,
+                "gad_scale": gad_scale,
+                "gad_scale_from_map": gad_scale_from_map,
             })
         time.sleep(poll_period)
 
@@ -264,6 +274,8 @@ def _log_loop():
             "left_ins_mps": snap["left_ins_mps"],
             "right_ins_mps": snap["right_ins_mps"],
             "gad_enabled": int(snap["gad_enabled"]),
+            "gad_scale": snap["gad_scale"],
+            "gad_scale_from_map": snap["gad_scale_from_map"],
         })
         time.sleep(period)
 
@@ -339,10 +351,9 @@ def gad_switch_route():
 def config_context():
     return {
         "gad_type": service_cfg["gad_type"],
-        "left_lever_arm_i": service_cfg["left_wheel"]["lever_arm_i"],
-        "left_scale": service_cfg["left_wheel"]["scale"],
-        "right_lever_arm_i": service_cfg["right_wheel"]["lever_arm_i"],
-        "right_scale": service_cfg["right_wheel"]["scale"],
+        "lever_arm_i": service_cfg["lever_arm_i"],
+        "default_scale": service_cfg["default_scale"],
+        "scale_factor_map_min_n": service_cfg["scale_factor_map_min_n"],
         "gad_enabled": gad_switch.enabled(),
     }
 
