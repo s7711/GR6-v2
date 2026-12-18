@@ -66,6 +66,12 @@ class MidpointTest(unittest.TestCase):
         self.assertTrue(s[0] > 0 and t[0] > 0)
 
 
+class RaysTest(unittest.TestCase):
+    def test_no_points_no_rays(self):          # live 2026-12-18: an empty flow crashed cv2.undistortPoints
+        K = np.array([[633.0, 0, 320], [0, 634, 240], [0, 0, 1]])
+        self.assertEqual(Hm._rays(np.zeros((0, 2)), K, np.zeros(5), np.eye(3)).shape, (0, 3))
+
+
 class RefinePoseTest(unittest.TestCase):
     def setUp(self):
         rs = np.random.default_rng(1)

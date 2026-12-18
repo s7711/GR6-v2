@@ -43,6 +43,8 @@ def _flow(a, b):
 
 
 def _rays(px, K, D, R_nC):
+    if len(px) == 0:                      # no flow survived (cv2.undistortPoints refuses an empty array)
+        return np.zeros((0, 3))
     xn = cv2.undistortPoints(px.reshape(-1, 1, 2).astype(np.float32), K, D).reshape(-1, 2)
     d = np.c_[xn, np.ones(len(xn))] @ R_nC.T
     return d / np.linalg.norm(d, axis=1, keepdims=True)
