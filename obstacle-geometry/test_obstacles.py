@@ -149,6 +149,22 @@ class GridTest(unittest.TestCase):
             g.update(X, h, np.full(len(h), 0.2), r, t)
         self.assertEqual(g.snapshot(), [])
 
+    def test_ground_only_pairs_make_no_obstacles(self):
+        g = G.ObstacleGrid()
+        for t in range(3):
+            g.update(*self.pts(1.0, 0.0, 0.2), t=t, ground_only=True)
+            g.update(*self.pts(1.5, 0.0, 0.0), t=t, ground_only=True)
+        cells = g.snapshot()
+        self.assertEqual([c[2] for c in cells], [0])  # the ground still counts...
+        self.assertAlmostEqual(cells[0][0], 1.5, delta=G.CELL_M)   # ...the obstacle doesn't
+
+    def test_far_points_dont_vote(self):
+        g = G.ObstacleGrid()
+        X, h, s, r = self.pts(3.0, 0.0, 0.2)
+        for t in range(3):
+            g.update(X, h, s, np.full(len(h), 3.0), t)
+        self.assertEqual(g.snapshot(), [])
+
     def test_prune_keeps_a_metre_behind(self):
         g = G.ObstacleGrid()
         for n in (-2.0, -1.0, 1.0, 3.9, 5.0):

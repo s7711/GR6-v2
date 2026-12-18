@@ -289,7 +289,8 @@ class LiveObstacles:
         with self._lock:
             self._last_view = (gray, P["px"], h, vote & P["good"])
             if P["good"]:
-                rec["obs_pts"], rec["free_pts"] = self.grid.update(P["X"], h, P["sigma_z"], P["range_m"], t)
+                rec["obs_pts"], rec["free_pts"] = self.grid.update(P["X"], h, P["sigma_z"], P["range_m"], t,
+                                                                   ground_only=(how == "robot"))
             cells = self.grid.snapshot()
         rec["cells_obs"] = sum(1 for c in cells if c[2])
         rec["ahead_m"] = nearest_ahead(cells, p_imu, nav["Heading"])

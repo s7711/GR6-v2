@@ -18,8 +18,10 @@ OBS_SIGMA_K = 3.0           # ...and by at least this many of the point's own he
 FREE_H_M = 0.04             # within this of the ground: ground
 FREE_MAX_SIGMA_M = 0.02     # ...if the height is this certain
 MAX_SIGMA_M = 0.05          # points with a vaguer height don't vote at all
-MAX_RANGE_M = 3.5
-MIN_RANGE_M = 0.25
+MAX_RANGE_M = 2.0           # points further than this don't vote: beyond ~2 m ground reads high
+                            # (figure-8 261218_132333: height p90 2.5 cm at 1.5-2 m, 9 cm at 2.5-3 m,
+                            # 15 cm at 3-3.5 m, while sigma_z said ~1.5 cm) and false obstacles follow
+MIN_RANGE_M = 0.5           # ground is first seen ~0.5 m ahead; nearer votes were mostly bad
 L_OBS, L_FREE = 0.9, -0.45
 L_MIN, L_MAX = -2.0, 3.5
 L_SHOW_OBS = 1.5            # two agreeing pairs make an obstacle
@@ -35,10 +37,13 @@ class ObstacleGrid:
     def clear(self):
         self.cells.clear()
 
-    def update(self, X_ned, height, sigma_z, range_m, t):
-        """One frame pair's points (from height.points / height.heights)."""
+    def update(self, X_ned, height, sigma_z, range_m, t, ground_only=False):
+        """One frame pair's points (from height.points / height.heights).
+        ground_only: the pair's ground plane wasn't fitted (height.heights
+        fell back to the robot's own plane), so its heights aren't trusted
+        enough to make obstacles - its points only vote ground."""
         vote = (sigma_z < MAX_SIGMA_M) & (range_m < MAX_RANGE_M) & (range_m > MIN_RANGE_M)
-        obs = vote & (height > OBS_H_M) & (height > OBS_SIGMA_K * sigma_z)
+        obs = vote & (height > OBS_H_M) & (height > OBS_SIGMA_K * sigma_z) & (not ground_only)
         free = vote & (np.abs(height) < FREE_H_M) & (sigma_z < FREE_MAX_SIGMA_M)
         ij = np.floor(X_ned[:, :2] / CELL_M).astype(np.int64)
         stats = {}

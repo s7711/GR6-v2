@@ -106,7 +106,7 @@ def main():
         P = Hm.points(ga, gb, pa, pb, K, D)
         h, _, plane, how = Hm.heights(P, p_imu, C_nb, GROUND_Z_B)
         if P["good"]:
-            n_obs, n_free = grid.update(P["X"], h, P["sigma_z"], P["range_m"], rb["gps_s"])
+            n_obs, n_free = grid.update(P["X"], h, P["sigma_z"], P["range_m"], rb["gps_s"], ground_only=(how == "robot"))
         else:
             n_obs = n_free = 0
             how = "pair refused (fit %.2f)" % P["fit"][1]
