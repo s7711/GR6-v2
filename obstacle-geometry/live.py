@@ -34,7 +34,8 @@ from shared.rotating_jsonl_log import RotatingJsonlLog  # noqa: E402
 
 W, H = 640, 480
 R_EARTH = 6378137.0
-CAL_FILE = HERE.parent / "camera/data/calibration.yaml"   # the active calibration (1280 x 960)
+CAL_FILE = HERE.parent / "shared/camera-cal.yaml"   # the active calibration (camera/calibration.py ACTIVE_CAL_PATH)
+CAL_SESSIONS = HERE.parent / "camera/data"           # cal_<stamp>/calibration.yaml, if none is active
 GROUND_Z_B = Hm.GROUND_Z_B
 MIN_INTERVAL_S = 0.4        # at most one pair per this much camera time
 INTERVAL_SLACK_S = 0.02
@@ -50,7 +51,18 @@ LOG_DIR = HERE / "data" / "logs"
 RATE_WINDOW_S = 10.0
 
 
-def load_cal(path=CAL_FILE, width=W):
+def cal_path():
+    """The active calibration, else the newest finished calibration session."""
+    if CAL_FILE.exists():
+        return CAL_FILE
+    sessions = sorted(CAL_SESSIONS.glob("cal_*/calibration.yaml"))
+    if not sessions:
+        raise FileNotFoundError(f"no camera calibration: {CAL_FILE} missing and none in {CAL_SESSIONS}")
+    return sessions[-1]
+
+
+def load_cal(path=None, width=W):
+    path = path or cal_path()
     fs = cv2.FileStorage(str(path), cv2.FILE_STORAGE_READ)
     K = fs.getNode("camera_matrix").mat().copy()
     D = fs.getNode("distortion_coefficients").mat().copy()
@@ -108,7 +120,8 @@ class LiveObstacles:
         self.nav_client = FeedClient(services["oxts-nav"]["nav_feed_socket"],
                                      default={"nav": {}, "status": {}, "connection": {}})
         self.nav_buffer = NavBuffer()
-        self.K, self.D = load_cal()
+        self.cal_file = cal_path()
+        self.K, self.D = load_cal(self.cal_file)
         self.grid = G.ObstacleGrid()
         self._frames = collections.deque()     # (t, gray, camera pose)
         self._lock = threading.Lock()
@@ -149,6 +162,7 @@ class LiveObstacles:
             s = dict(self._status)
             now = time.time()
             recent = [r for r in self._history if r["t"] > now - RATE_WINDOW_S]
+        s["calibration"] = str(self.cal_file.relative_to(HERE.parent))
         s["rate_hz"] = round(len(recent) / RATE_WINDOW_S, 2)
         s["ms_median"] = int(np.median([r["ms"] for r in recent])) if recent else None
         return s
