@@ -407,9 +407,10 @@ def ws_live(ws):
 
 @app.post("/api/live")
 def api_live_set():
-    """{"run": bool, "send": bool, "map": name, "max_sigma": m} - run localises
-    every frame; send also sends GAD to the xNAV (needs run); max_sigma keeps
-    only landmarks with worst-axis sigma below it (default live.MAX_SIGMA_M)."""
+    """{"run": bool, "send": bool, "map": name, "max_sigma": m, "min_interval_s": s} -
+    run localises frames, at most one per min_interval_s (default live.MIN_INTERVAL_S,
+    0 = every frame it can); send also sends GAD to the xNAV (needs run); max_sigma
+    keeps only landmarks with worst-axis sigma below it (default live.MAX_SIGMA_M)."""
     body = request.get_json(silent=True) or {}
     lv = _live_obj()
     if not body.get("run", True):
@@ -420,7 +421,7 @@ def api_live_set():
     if not (d / "map.npz").exists():
         abort(404)
     try:
-        lv.start(d, bool(body.get("send", False)), body.get("max_sigma"))
+        lv.start(d, bool(body.get("send", False)), body.get("max_sigma"), body.get("min_interval_s"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify(lv.status())

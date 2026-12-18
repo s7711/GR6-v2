@@ -2,7 +2,7 @@
 landmark map (orb_map/localise.py's locate(), the same code the replays
 use) and, when switched on, sent to the xNAV as GAD position + heading.
 
-Off until started (POST /api/live) - XFeat takes ~0.4 s of CPU per frame.
+Off until started (POST /api/live) - XFeat takes ~0.2 s of CPU per frame on hassel; frames are processed at most every MIN_INTERVAL_S (2 Hz by default since 2026-12-18).
 Position covariance (since 2026-12-18, Ben chose "lm10_f3", then K 20, from the
 2026-12-15 overnight replay sweep): each frame's own PnP pose covariance
 with the map's landmark covariances (localise.pose_covariance), times
@@ -80,6 +80,10 @@ NAV_WAIT_S = 0.5            # a frame newer than the newest nav waits this long 
 LOG_DIR = common.DATA / "logs"   # the viewer reads <service>/data/logs/*.jsonl (not subfolders)
 HISTORY_LEN = 1500              # frames kept in memory for the Live page chart (~5 min at 5 Hz)
 RATE_WINDOW_S = 10.0            # frame rate and median time over this many seconds
+MIN_INTERVAL_S = 0.5            # process a frame only this long after the last processed one (camera time):
+                                # 2 Hz, i.e. every 3rd frame at 5 fps (Ben, 2026-12-18 - save CPU if 4 Hz isn't
+                                # needed). Per run: POST /api/live "min_interval_s" (0 = every frame it can)
+INTERVAL_SLACK_S = 0.02         # frame timestamps jitter; don't let 0.49 s skip a frame
 
 
 def _position_sd(inliers):
@@ -115,14 +119,16 @@ class LiveVision:
         self._history = collections.deque(maxlen=HISTORY_LEN)   # compact records for the Live page
         self._last_view = None      # (image, inlier pixels, other match pixels) of the latest frame
         self._max_sigma = MAX_SIGMA_M
+        self._min_interval = MIN_INTERVAL_S
         self._started = False
 
     # --- control ---
 
-    def start(self, map_dir, send, max_sigma=None):
+    def start(self, map_dir, send, max_sigma=None, min_interval_s=None):
         """Run against map_dir; send GAD if `send`. Uses only landmarks with
         worst-axis sigma below max_sigma (m; default MAX_SIGMA_M). Loads the
-        map when the map or max_sigma changes."""
+        map when the map or max_sigma changes. Processes a frame at most every
+        min_interval_s (default MIN_INTERVAL_S; 0 = every frame it can)."""
         map_dir = Path(map_dir)
         max_sigma = float(max_sigma) if max_sigma else MAX_SIGMA_M
         with self._lock:
@@ -141,8 +147,9 @@ class LiveVision:
             if self._origin is None:
                 self._origin = common.ned_origin()
             self._send = bool(send)
+            self._min_interval = MIN_INTERVAL_S if min_interval_s is None else max(0.0, float(min_interval_s))
             self._status.update(running=True, sending=self._send, map=self._map_name, landmarks=int(len(self._map[0])),
-                                max_sigma=self._max_sigma)
+                                max_sigma=self._max_sigma, min_interval_s=self._min_interval)
         if not self._started:
             self._started = True
             self.nav_client.start()
@@ -197,7 +204,7 @@ class LiveVision:
                                 payload.get("connection", {}).get("timeOffset"))
 
     def _frame_loop(self):
-        reader, last_seq, last_new = None, None, time.monotonic()
+        reader, last_seq, last_new, last_done_t = None, None, time.monotonic(), None
         while True:
             if not self._run.is_set():
                 self._run.wait()
@@ -223,6 +230,9 @@ class LiveVision:
                 time.sleep(0.02)
                 continue
             last_seq, last_new = read["sequence"], time.monotonic()
+            if last_done_t is not None and 0 <= read["timestamp"] - last_done_t < self._min_interval - INTERVAL_SLACK_S:
+                continue          # rate limit - see MIN_INTERVAL_S
+            last_done_t = read["timestamp"]
             try:
                 self._one(read)
             except Exception:  # noqa: BLE001 - one bad frame mustn't end the loop
