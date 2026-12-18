@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import live  # noqa: E402
 from shared.config import load_config  # noqa: E402
-from shared.web import register_pages, use_shared_static, use_shared_templates  # noqa: E402
+from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 PAGES_DIR = HERE / "templates" / "pages"
 WS_HZ = 2
@@ -33,6 +33,20 @@ use_shared_static(app)
 _live = live.LiveObstacles(load_config())
 
 register_pages(app, PAGES_DIR, index_slug="live")
+
+
+@app.context_processor
+def inject_urls():
+    """The shared header's manager link and status badges - see
+    shared/web/static/sysstatus.js (same as every other app)."""
+    browser_host = request.host.split(":")[0]
+    return {
+        "manager_url": manager_url(browser_host),
+        "oxtsnav_ws_url": service_url(browser_host, "oxts-nav", scheme="ws") + "/ws/nav",
+        "aruco_ws_url": service_url(browser_host, "aruco", scheme="ws") + "/ws/aruco",
+        "drive_ws_url": service_url(browser_host, "drive", scheme="ws") + "/ws/drive",
+        "wheelspeed_ws_url": service_url(browser_host, "wheelspeed", scheme="ws") + "/ws/wheelspeed",
+    }
 
 
 @app.get("/api/live")
