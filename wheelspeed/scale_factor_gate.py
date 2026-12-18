@@ -43,7 +43,18 @@ gates what gets written to the historical log, not what's in the live
 feed)."""
 
 
+# GnssVelMode values (NCOM GPS mode table, as shared/web/static/ncom-strings.js)
+# that mean no GNSS velocity is arriving: None, Search, No data, Blanked, Not
+# recognised, Unknown, GAD. Added 2026-12-18: with GNSS disabled (vision-only
+# runs) the reject count stays 0 and the Filt innovations hold harmless values,
+# so without this the map learned from the vision + wheelspeed solution.
+NO_VELOCITY_MODES = {0, 1, 10, 11, 19, 32, 33, 34}
+
+
 def gnss_velocity_trustworthy(status: dict, max_innovation: float) -> bool:
+    mode = status.get("GnssVelMode")
+    if mode is None or mode in NO_VELOCITY_MODES:
+        return False  # GNSS velocity not arriving (or not known) - see NO_VELOCITY_MODES
     if status.get("GnssVelReject", 0):
         return False
     for key in ("InnVelXFilt", "InnVelYFilt"):

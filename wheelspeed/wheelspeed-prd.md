@@ -240,7 +240,10 @@ grew to 96 cells (median 0.92) during a run with GNSS disabled 78-99 %
 of the time - the gate reads InnVelXFilt/InnVelYFilt/GnssVelReject,
 which probably hold their last values while GNSS is disabled, so it may
 have learned from the vision+wheels solution. Needs a check that GNSS
-velocity is actually arriving (not just unrejected). The map built before 2026-12-16 (the
+velocity is actually arriving (not just unrejected). Fixed the same day:
+the gate also needs GnssVelMode to be a mode with a velocity
+(`NO_VELOCITY_MODES` in scale_factor_gate.py), and the map was archived
+and restarted. The map built before 2026-12-16 (the
 backfill below and everything learned since) was discarded on
 2026-12-17: it was all learned from encoder counts that were being lost
 (see the Pico firmware 261216#1 notes), so a fresh one starts then.
