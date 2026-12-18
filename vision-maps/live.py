@@ -3,9 +3,16 @@ landmark map (orb_map/localise.py's locate(), the same code the replays
 use) and, when switched on, sent to the xNAV as GAD position + heading.
 
 Off until started (POST /api/live) - XFeat takes ~0.4 s of CPU per frame.
-Settings from the offline blended tests (vision-maps-prd.md test 19): position
-sd 15 cm, scaled up as sd x LOW_INLIERS_REF / inliers when inliers are
-few; heading sd 10 deg; no roll/pitch (Ben: non-white attitude errors
+Position covariance (since 2026-12-18, Ben chose "lm10_f3" from the
+2026-12-15 overnight replay sweep): each frame's own PnP pose covariance
+with the map's landmark covariances (localise.pose_covariance), times
+COV_K^2 (the raw value is ~10x too small: map errors are correlated
+between landmarks, the formula takes them as independent), plus
+COV_FLOOR_M^2 per axis. Full 3 x 3, so a frame's ellipse keeps its shape.
+Replays: grid10 median 4.9 cm / worst 44 cm, against 6.4 / 148 with the
+old isotropic 15 cm x max(1, LOW_INLIERS_REF / inliers) - still used as
+a fallback when the covariance can't be computed, and for the gate.
+Heading sd 10 deg (effectively off until the camera boresight is done); no roll/pitch (Ben: non-white attitude errors
 corrupt the accelerometer biases - same rule as aruco). A fix is not sent
 if it has fewer than MIN_SEND_INLIERS inliers or is further than GATE_SD
 of its own sd (and never more than GATE_M) from the INS's own position -
@@ -40,7 +47,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "orb_map"))
 sys.path.insert(0, str(HERE.parent / "oxts-nav"))
 import common  # noqa: E402
-from localise import XFeatFrames, locate  # noqa: E402
+from localise import PX_SIGMA_KEYPOINT, XFeatFrames, locate, pose_covariance  # noqa: E402
 from ncomrx import machine_time_to_gps  # noqa: E402
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.frame_ipc import FrameReader  # noqa: E402
@@ -59,6 +66,8 @@ POSITION_STREAM_ID = 140
 HEADING_STREAM_ID = 141
 POSITION_SD_M = 0.15
 LOW_INLIERS_REF = 150       # sd x max(1, this / inliers)
+COV_K = 10.0                # pose covariance x COV_K^2 - see the docstring ("lm10_f3")
+COV_FLOOR_M = 0.03          # ...plus this^2 per axis
 HEADING_SD_DEG = 10.0  # 261212: vision heading read 2.4 deg below the INS from 261212 (0.3 deg on 261211), cause unknown - keep it loose
 ALIGNMENT_VAR = [0.01, 0.01, 0.01]   # hpr_ib is the configured mounting; camera mounting is calibrated
 LEVER_ARM_VAR = [1e-4, 1e-4, 1e-4]
@@ -98,7 +107,7 @@ class LiveVision:
         self._run = threading.Event()
         self._send = False
         self._map_name = None
-        self._map = None            # (P, Dm, K, D, xn_lim, top_k)
+        self._map = None            # (P, Dm, K, D, xn_lim, top_k, P_cov)
         self._xfeat = None
         self._origin = None
         self._status = {"running": False, "sending": False, "map": None}
@@ -125,7 +134,7 @@ class LiveVision:
                 top_k = int(m["xfeat_top_k"])
                 keep = m["sigma_max"] < max_sigma
                 self._map = (m["points"][keep], m["xfeat_des"][keep].astype(np.float32), K, D,
-                             common.view_limits(K, D, W, H, 40), top_k)
+                             common.view_limits(K, D, W, H, 40), top_k, m["cov"][keep])
                 if self._xfeat is None or self._xfeat.top_k != top_k:
                     self._xfeat = XFeatOnnx(ONNX_MODEL, top_k, THREADS)
                 self._map_name, self._max_sigma = map_dir.name, max_sigma
@@ -245,7 +254,7 @@ class LiveVision:
             rec["reason"] = "no nav" if nav is None else "no GPS time"
             return self._finish(rec, t0)
         with self._lock:
-            P, Dm, K, D, xn_lim, _ = self._map
+            P, Dm, K, D, xn_lim, _, P_cov = self._map
             xfeat, (lat0, lon0), send = self._xfeat, self._origin, self._send
         p_ins, R_nC = common.camera_pose(nav, lat0, lon0)
         kp, des = xfeat.detect_and_compute(img)
@@ -281,21 +290,36 @@ class LiveVision:
         elif rec["d_horiz"] > min(GATE_M, GATE_SD * _position_sd(res["inliers"])):
             rec["reason"] = "far from INS"
         elif send:
-            self._send_gad(p, res["hpr"][0], res["inliers"], gps, lat0, lon0)
+            C = self._position_cov(res, K, P_cov)
+            rec["cov_from_pose"] = C is not None
+            if C is None:
+                C = np.eye(3) * _position_var(res["inliers"])
+            self._send_gad(p, res["hpr"][0], C, gps, lat0, lon0)
             rec["sent"] = True
-            rec["sd"] = round(_position_sd(res["inliers"]), 3)
+            rec["sd"] = round(math.sqrt((C[0, 0] + C[1, 1]) / 2), 3)   # horizontal, rms of N and E
+            rec["cov"] = C.round(6).tolist()
         return self._finish(rec, t0)
 
-    def _send_gad(self, p, heading, inliers, gps, lat0, lon0):
+    @staticmethod
+    def _position_cov(res, K, P_cov):
+        """3 x 3 position covariance (m^2, map NED) to send, or None - see the docstring."""
+        inl = res["inl"]
+        lm = [int(res["mm"][i][1]) for i in inl]
+        cov, _ = pose_covariance(res["X"][inl], res["xn"][inl], res["R_Cn"], res["p"], K[0, 0], P_cov[lm],
+                                 px_sigma=PX_SIGMA_KEYPOINT)
+        if cov is None:
+            return None
+        return COV_K ** 2 * cov[:3, :3] + COV_FLOOR_M ** 2 * np.eye(3)
+
+    def _send_gad(self, p, heading, C, gps, lat0, lon0):
         if self._gad is None:
             self._gad = oxts_sdk.GadHandler()
             self._gad.set_encoder_to_bin()
             self._gad.set_output_mode_to_udp(self.xnav_ip)
         lat, lon, alt = common.ned_to_geodetic(p, lat0, lon0)
-        v = _position_var(inliers)
         gp = oxts_sdk.GadPosition(POSITION_STREAM_ID)
         gp.pos_geodetic = [math.degrees(lat), math.degrees(lon), alt]
-        gp.pos_geodetic_var = [v, v, v, 0.0, 0.0, 0.0]
+        gp.pos_geodetic_var = [C[0, 0], C[1, 1], C[2, 2], C[0, 1], C[0, 2], C[1, 2]]   # N E D, NE ND ED (as the replays' .gad)
         gp.time_gps = [int(gps[0]), float(gps[1])]
         gp.aiding_lever_arm_fixed = self.lever_i
         gp.aiding_lever_arm_var = LEVER_ARM_VAR
