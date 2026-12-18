@@ -1,0 +1,81 @@
+"""obstacle-geometry service: obstacles from camera geometry alone - pairs
+of frames with their INS poses give heights above the ground, which
+vote into a rolling world-frame grid around the robot (live.py).
+Observe only for now. Its Live page shows the grid and the latest frame.
+See obstacle-geometry-prd.md.
+"""
+import json
+import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+import sys  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from flask import Flask, Response, abort, jsonify, request  # noqa: E402
+from flask_sock import Sock  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+import live  # noqa: E402
+from shared.config import load_config  # noqa: E402
+from shared.web import register_pages, use_shared_static, use_shared_templates  # noqa: E402
+
+PAGES_DIR = HERE / "templates" / "pages"
+WS_HZ = 2
+
+app = Flask(__name__)
+sock = Sock(app)
+use_shared_templates(app)
+use_shared_static(app)
+_live = live.LiveObstacles(load_config())
+
+register_pages(app, PAGES_DIR, index_slug="live")
+
+
+@app.get("/api/live")
+def api_live():
+    return jsonify(_live.status())
+
+
+@app.post("/api/live")
+def api_live_set():
+    """{"run": bool, "clear": bool} - start/stop the frame pairs; clear empties the grid."""
+    body = request.get_json(silent=True) or {}
+    if body.get("clear"):
+        _live.clear()
+    if "run" in body:
+        _live.start() if body["run"] else _live.stop()
+    return jsonify(_live.status())
+
+
+@app.get("/api/live/grid")
+def api_live_grid():
+    return jsonify(_live.snapshot())
+
+
+@app.get("/api/live/frame.jpg")
+def api_live_frame():
+    """The latest pair's newer frame with its points: green ground, yellow
+    unsure, red above the ground."""
+    jpg = _live.view_jpeg()
+    if jpg is None:
+        abort(404)
+    return Response(jpg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@sock.route("/ws/live")
+def ws_live(ws):
+    """Status and grid at WS_HZ, for the Live page."""
+    while True:
+        ws.send(json.dumps({"status": _live.status(), "grid": _live.snapshot()}))
+        time.sleep(1.0 / WS_HZ)
+
+
+if __name__ == "__main__":
+    cfg = load_config()["services"]["obstacle-geometry"]
+    if cfg.get("run_at_start", True):
+        _live.start()
+    app.run(host=cfg["host"], port=cfg["port"], threaded=True)

@@ -270,3 +270,13 @@ services:
     web_ui: true
     # Map viewer and (later) vision map tools - maps in vision-maps/data/maps,
     # git-ignored. Not the live pose: that stays in aruco. See vision-maps-prd.md.
+
+  obstacle-geometry:
+    machine: [hassel, amundsen]
+    unit: robot-obstacle-geometry.service
+    host: 0.0.0.0
+    port: 8016
+    web_ui: true
+    run_at_start: true           # pair frames from service start (observe only; ~0.2 s of a core per pair, ~2.5 pairs/s)
+    # Obstacles from camera geometry (frame pairs + INS poses -> heights above
+    # the ground -> rolling world-frame grid). See obstacle-geometry-prd.md.

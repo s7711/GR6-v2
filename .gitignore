@@ -72,3 +72,6 @@ drive/firmware/arduino/*.hex
 # Vision maps and viewer caches - real garden positions and pictures,
 # see vision-maps/vision-maps-prd.md
 vision-maps/data/
+
+# Per-pair obstacle logs - this robot's real run data, see obstacle-geometry-prd.md
+obstacle-geometry/data/

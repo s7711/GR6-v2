@@ -1,0 +1,82 @@
+"""Rolling obstacle grid in world (map NED) coordinates around the robot.
+
+Each frame pair's points vote once per cell: "obstacle" if most of the
+cell's confident points stand more than OBS_H_M above the ground,
+"ground" if most lie within FREE_H_M of it. A cell keeps a clamped
+log-odds score, so one bad pair can't make or clear an obstacle. Cells
+more than KEEP_AHEAD_M from the robot, or more than KEEP_BEHIND_M
+behind it, are forgotten (Ben, 2026-12-18: remembering or forgetting is
+fine either way; keep about a metre behind for reversing).
+"""
+import math
+
+import numpy as np
+
+CELL_M = 0.05
+OBS_H_M = 0.08              # higher than this above the ground: obstacle
+OBS_SIGMA_K = 3.0           # ...and by at least this many of the point's own height sigma
+FREE_H_M = 0.04             # within this of the ground: ground
+FREE_MAX_SIGMA_M = 0.02     # ...if the height is this certain
+MAX_SIGMA_M = 0.05          # points with a vaguer height don't vote at all
+MAX_RANGE_M = 3.5
+MIN_RANGE_M = 0.25
+L_OBS, L_FREE = 0.9, -0.45
+L_MIN, L_MAX = -2.0, 3.5
+L_SHOW_OBS = 1.5            # two agreeing pairs make an obstacle
+L_SHOW_FREE = -0.4
+KEEP_AHEAD_M = 4.0
+KEEP_BEHIND_M = 1.2
+
+
+class ObstacleGrid:
+    def __init__(self):
+        self.cells = {}        # (i, j) -> [log-odds, max height, last update t]
+
+    def clear(self):
+        self.cells.clear()
+
+    def update(self, X_ned, height, sigma_z, range_m, t):
+        """One frame pair's points (from height.points / height.heights)."""
+        vote = (sigma_z < MAX_SIGMA_M) & (range_m < MAX_RANGE_M) & (range_m > MIN_RANGE_M)
+        obs = vote & (height > OBS_H_M) & (height > OBS_SIGMA_K * sigma_z)
+        free = vote & (np.abs(height) < FREE_H_M) & (sigma_z < FREE_MAX_SIGMA_M)
+        ij = np.floor(X_ned[:, :2] / CELL_M).astype(np.int64)
+        stats = {}
+        for k in np.flatnonzero(obs | free):
+            key = (int(ij[k, 0]), int(ij[k, 1]))
+            s = stats.setdefault(key, [0, 0, -1.0])
+            if obs[k]:
+                s[0] += 1
+                s[2] = max(s[2], float(height[k]))
+            else:
+                s[1] += 1
+        for key, (n_obs, n_free, hmax) in stats.items():
+            c = self.cells.setdefault(key, [0.0, 0.0, t])
+            c[0] = min(L_MAX, max(L_MIN, c[0] + (L_OBS if n_obs > n_free else L_FREE)))
+            if n_obs > n_free:
+                c[1] = max(c[1], hmax)
+            c[2] = t
+        return int(obs.sum()), int(free.sum())
+
+    def prune(self, p_ned, heading_deg):
+        h = math.radians(heading_deg)
+        fx, fy = math.cos(h), math.sin(h)
+        drop = []
+        for (i, j) in self.cells:
+            dn = (i + 0.5) * CELL_M - p_ned[0]
+            de = (j + 0.5) * CELL_M - p_ned[1]
+            if dn * dn + de * de > KEEP_AHEAD_M ** 2 or dn * fx + de * fy < -KEEP_BEHIND_M:
+                drop.append((i, j))
+        for k in drop:
+            del self.cells[k]
+
+    def snapshot(self):
+        """[(north, east, state, max height)] for the cells worth showing:
+        state 1 obstacle, 0 ground."""
+        out = []
+        for (i, j), (L, hmax, _) in self.cells.items():
+            if L >= L_SHOW_OBS:
+                out.append(((i + 0.5) * CELL_M, (j + 0.5) * CELL_M, 1, round(hmax, 2)))
+            elif L <= L_SHOW_FREE:
+                out.append(((i + 0.5) * CELL_M, (j + 0.5) * CELL_M, 0, 0.0))
+        return out

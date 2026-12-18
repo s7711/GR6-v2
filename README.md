@@ -87,6 +87,12 @@ services exist so far:
   overlays quantities from multiple files/services on one chart. The
   primary tool for diagnosing a run after the fact. See
   `viewer/viewer-prd.md`.
+- **`obstacle-geometry`** — obstacles from camera geometry alone: pairs
+  of frames with their INS poses (refined against the optical flow)
+  give heights above the ground, which vote into a rolling world-frame
+  grid around the robot. Observe only so far; a Live page shows the
+  grid and the latest frame. See
+  `obstacle-geometry/obstacle-geometry-prd.md`.
 
 See "Suggested migration order" in `top-prd.md` for the order these
 were built in and what's still to come (`safety`, built on top of

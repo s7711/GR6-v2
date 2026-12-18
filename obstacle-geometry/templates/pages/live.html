@@ -1,0 +1,111 @@
+{# title: Live #}
+{% extends "base.html" %}
+{% block title %}Obstacles live{% endblock %}
+{% block content %}
+<style>
+  #map { width: 100%; aspect-ratio: 1 / 1; background: #15181c; border-radius: .375rem; display: block; }
+  #frame { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #15181c; border-radius: .375rem; }
+  #stat td { font-variant-numeric: tabular-nums; }
+  .key span { display: inline-block; width: .8rem; height: .8rem; border-radius: 2px; vertical-align: -1px; margin: 0 .2rem 0 .6rem; }
+</style>
+
+<div class="row g-3">
+  <div class="col-lg-6">
+    <canvas id="map" aria-label="Obstacle grid around the robot, heading up"></canvas>
+    <div class="small text-body-secondary mt-1 key">Heading up, rings every metre.
+      <span style="background:#e03131"></span>obstacle
+      <span style="background:#2f6f3a"></span>ground
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <img id="frame" alt="Latest frame: points green on the ground, yellow unsure, red above the ground">
+    <div class="small text-body-secondary mt-1" id="frameNote">Waiting for the first frame pair.</div>
+
+    <div class="card mt-3">
+      <div class="card-header d-flex align-items-center">
+        <span class="me-auto">Obstacle geometry (observe only)</span>
+        <button id="start" class="btn btn-sm btn-success me-1">Start</button>
+        <button id="stop" class="btn btn-sm btn-outline-danger me-1">Stop</button>
+        <button id="clear" class="btn btn-sm btn-outline-secondary">Clear grid</button>
+      </div>
+      <div class="card-body p-2">
+        <table class="table table-sm mb-0" id="stat">
+          <tr><td>State</td><td id="sState">—</td></tr>
+          <tr><td>Nearest obstacle ahead</td><td id="sAhead">—</td></tr>
+          <tr><td>Pairs used</td><td id="sPairs">—</td></tr>
+          <tr><td>Last pair</td><td id="sLast">—</td></tr>
+          <tr><td>Rate / time per pair</td><td id="sRate">—</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const RANGE_AHEAD_M = 3.5, RANGE_BEHIND_M = 1.5;   // what the map shows
+
+async function post(body) {
+  const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) alert("Obstacles: " + (await r.text()).slice(0, 200));
+}
+$("start").onclick = () => post({run: true});
+$("stop").onclick = () => post({run: false});
+$("clear").onclick = () => post({clear: true});
+
+function css(name) { return getComputedStyle(document.body).getPropertyValue(name).trim(); }
+
+function drawMap(g) {
+  const c = $("map"), dpr = window.devicePixelRatio || 1;
+  const S = c.clientWidth;
+  c.width = S * dpr; c.height = S * dpr;
+  const x = c.getContext("2d"); x.scale(dpr, dpr);
+  x.fillStyle = "#15181c"; x.fillRect(0, 0, S, S);
+  const span = RANGE_AHEAD_M + RANGE_BEHIND_M, k = S / span;      // px per metre
+  const ox = S / 2, oy = RANGE_AHEAD_M * k;                       // robot (IMU) on screen
+  // rings
+  x.strokeStyle = "#3a3f45"; x.lineWidth = 1;
+  for (let r = 1; r <= 4; r++) { x.beginPath(); x.arc(ox, oy, r * k, 0, 2 * Math.PI); x.stroke(); }
+  if (g && g.robot) {
+    const h = g.robot.heading * Math.PI / 180, ch = Math.cos(h), sh = Math.sin(h);
+    const cs = Math.max(1, g.cell_cm / 100 * k);
+    for (const [n, e, st] of g.cells) {
+      const fwd = (n * ch + e * sh) / 100, right = (-n * sh + e * ch) / 100;
+      x.fillStyle = st ? "#e03131" : "#2f6f3a";
+      x.fillRect(ox + right * k - cs / 2, oy - fwd * k - cs / 2, cs + 0.5, cs + 0.5);
+    }
+  }
+  // robot outline: ~0.42 m wide, axle 8 cm behind the IMU, ~0.4 m long
+  x.strokeStyle = "#ffffff"; x.lineWidth = 2;
+  x.strokeRect(ox - 0.21 * k, oy - 0.2 * k, 0.42 * k, 0.4 * k);
+  x.beginPath(); x.moveTo(ox, oy); x.lineTo(ox, oy - 0.35 * k); x.stroke();
+  // camera's view edges (~53 deg wide)
+  x.strokeStyle = "#6c757d"; x.setLineDash([4, 4]); x.lineWidth = 1;
+  for (const s of [-1, 1]) { x.beginPath(); x.moveTo(ox, oy - 0.08 * k); x.lineTo(ox + s * Math.tan(26.5 * Math.PI / 180) * 4 * k, oy - 4 * k - 0.08 * k); x.stroke(); }
+  x.setLineDash([]);
+}
+
+let lastFrameT = 0;
+function onMessage(m) {
+  const s = m.status || {}, g = m.grid || {};
+  drawMap(g);
+  $("sState").textContent = s.error ? s.error : (s.running ? "running" : "stopped");
+  $("sAhead").textContent = g.ahead_m == null ? "none seen" : g.ahead_m.toFixed(2) + " m";
+  $("sPairs").textContent = s.pairs ? `${s.used} of ${s.pairs} (${Math.round(100 * s.used / s.pairs)}%)` : "—";
+  const l = s.last || {};
+  $("sLast").textContent = l.reason === "not moving" ? "not moving" :
+    (l.used == null ? (l.reason || "—") :
+     `${l.used ? "used" : "refused"} · flow fit ${(100 * (l.fit || 0)).toFixed(0)}% · direction ${l.dir_deg}° · ${l.plane}` +
+     (l.used ? ` · ${l.obs_pts} high / ${l.free_pts} ground points` : ""));
+  $("sRate").textContent = s.rate_hz != null ? `${s.rate_hz} Hz · ${s.ms_median ?? "—"} ms` : "—";
+  if (s.last_time && s.last_time !== lastFrameT && l.used != null) {
+    lastFrameT = s.last_time;
+    $("frame").src = "/api/live/frame.jpg?t=" + s.last_time;
+    $("frameNote").textContent = "Points: green ground, yellow 4-8 cm, red higher than 8 cm.";
+  }
+}
+connectWs("/ws/live", onMessage);
+window.addEventListener("resize", () => drawMap(null));
+</script>
+{% endblock %}
