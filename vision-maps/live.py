@@ -3,7 +3,7 @@ landmark map (orb_map/localise.py's locate(), the same code the replays
 use) and, when switched on, sent to the xNAV as GAD position + heading.
 
 Off until started (POST /api/live) - XFeat takes ~0.4 s of CPU per frame.
-Position covariance (since 2026-12-18, Ben chose "lm10_f3" from the
+Position covariance (since 2026-12-18, Ben chose "lm10_f3", then K 20, from the
 2026-12-15 overnight replay sweep): each frame's own PnP pose covariance
 with the map's landmark covariances (localise.pose_covariance), times
 COV_K^2 (the raw value is ~10x too small: map errors are correlated
@@ -66,7 +66,7 @@ POSITION_STREAM_ID = 140
 HEADING_STREAM_ID = 141
 POSITION_SD_M = 0.15
 LOW_INLIERS_REF = 150       # sd x max(1, this / inliers)
-COV_K = 10.0                # pose covariance x COV_K^2 - see the docstring ("lm10_f3")
+COV_K = 20.0                # pose covariance x COV_K^2 - see the docstring (10 until 2026-12-18 midday: Ben, from the xNAV's vision innovations - the errors are heavy-tailed, so more fixes at a larger sd)
 COV_FLOOR_M = 0.03          # ...plus this^2 per axis
 HEADING_SD_DEG = 10.0  # 261212: vision heading read 2.4 deg below the INS from 261212 (0.3 deg on 261211), cause unknown - keep it loose
 ALIGNMENT_VAR = [0.01, 0.01, 0.01]   # hpr_ib is the configured mounting; camera mounting is calibrated
