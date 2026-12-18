@@ -183,6 +183,7 @@ class LiveVision:
             now = time.time()
             recent = [r for r in self._history if r["t"] > now - RATE_WINDOW_S]
         s["rate_hz"] = round(len(recent) / RATE_WINDOW_S, 2)
+        s["sent_age_s"] = round(now - s["last_sent_time"], 1) if s.get("last_sent_time") else None
         s["ms_median"] = int(np.median([r["ms"] for r in recent])) if recent else None
         return s
 
@@ -345,6 +346,8 @@ class LiveVision:
             s["sent_count"] = s.get("sent_count", 0) + int(rec["sent"])
             s["last"] = {k: rec.get(k) for k in ("ok", "sent", "reason", "inliers", "candidates", "d_horiz", "d_heading", "ms", "sd")}
             s["last_time"] = time.time()
+            if rec["sent"]:
+                s["last_sent_time"] = s["last_time"]   # for the header's "V" badge
             s.pop("error", None)
 
     def _set(self, **kw):

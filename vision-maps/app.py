@@ -10,6 +10,7 @@ Kept out of aruco on purpose: loading a map takes hundreds of MB, and the
 first colour pass is CPU-heavy - not for the live pose service. See
 vision-maps/vision-maps-prd.md.
 """
+import json
 import os
 
 # Before numpy loads: OpenBLAS would otherwise start a thread per core for the live
@@ -19,6 +20,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import sys
 import threading
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -27,6 +29,7 @@ import numpy as np
 import requests
 import yaml
 from flask import Flask, Response, abort, jsonify, request
+from flask_sock import Sock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -44,6 +47,7 @@ W, H = 640, 480
 PROJECT_MAX_RANGE_M = 40.0
 
 app = Flask(__name__)
+sock = Sock(app)
 use_shared_templates(app)
 use_shared_static(app)
 _lock = threading.Lock()
@@ -390,6 +394,15 @@ def _live_obj():
 @app.get("/api/live")
 def api_live():
     return jsonify(_live.status() if _live is not None else {"running": False, "sending": False, "map": None})
+
+
+@sock.route("/ws/live")
+def ws_live(ws):
+    """Live status at 2 Hz, for the header's "V" badge (shared sysstatus.js) -
+    a websocket because the badge reads it from every service's pages, cross-port."""
+    while True:
+        ws.send(json.dumps(_live.status() if _live is not None else {"running": False, "sending": False, "map": None}))
+        time.sleep(0.5)
 
 
 @app.post("/api/live")

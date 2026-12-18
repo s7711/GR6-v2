@@ -155,4 +155,24 @@
       );
     });
   }
+
+  // Vision ("V", 2026-12-18): green while vision GAD has sent a fix in
+  // the last VISION_FRESH_S, amber while live vision is running (or
+  // sending) but hasn't, grey when live vision is off. Tooltip: map,
+  // last fix's inliers and sd, or why it wasn't sent.
+  const VISION_FRESH_S = 2.0;
+  if (typeof VISION_WS_URL !== "undefined" && VISION_WS_URL) {
+    connectWsUrl(VISION_WS_URL, (msg) => {
+      const vision = document.getElementById("sys-vision");
+      if (!vision) return;
+      vision.textContent = "V";
+      const last = msg.last || {};
+      const fresh = msg.sending && msg.sent_age_s !== null && msg.sent_age_s !== undefined && msg.sent_age_s <= VISION_FRESH_S;
+      vision.className = "badge " + (fresh ? "text-bg-success" : msg.running ? "text-bg-warning" : "text-bg-secondary");
+      vision.title = !msg.running ? "Vision off"
+        : `Vision ${msg.sending ? "sending" : "running, not sending"} (${msg.map})`
+          + (last.sent ? ` - ${last.inliers} inliers, sd ${Math.round(100 * last.sd)} cm`
+             : last.reason ? ` - last frame: ${last.reason}` : "");
+    });
+  }
 })();
