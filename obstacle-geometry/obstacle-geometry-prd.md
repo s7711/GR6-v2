@@ -80,9 +80,35 @@ the robot.
 - Not yet tested against real obstacles - the grid runs rarely come
   within 3 m of a wall or car while driving straight.
 
+## First live run (hassel, 2026-12-18 afternoon)
+
+- Live on hassel since 2026-12-18: ~0.27 s per pair, ~2.5 pairs/s
+  while driving, image fit ~0.99. With vision-maps live also running,
+  hassel stayed ~80% idle.
+- The first settings marked ~320 obstacle cells, and robot drove
+  through them. Scored on recordings by obstacle cells the robot later
+  drives over (certainly false):
+
+  | | figure-8, concrete (261218_132333) | gravel (261218_110651) |
+  |---|---|---|
+  | 0.25-3.5 m, all pairs vote obstacle | 178 | 813 (0.5-3.5 m) |
+  | 0.5-2.0 m, no obstacles from robot-plane pairs | 15 | 1 |
+
+  - Beyond ~2 m ground reads high: height p90 2.5 cm at 1.5-2 m,
+    9 cm at 2.5-3 m, 15 cm at 3-3.5 m, while sigma_z said ~1.5 cm.
+    So obstacle votes stop at 2 m, and start at 0.5 m.
+  - Pairs whose plane fit fails (robot-plane fallback, 30-60% of
+    pairs) carry most of the remaining errors, so they now vote
+    ground only.
+  - Tried and rejected: loosening the travel-direction gate (worse at
+    every setting: large direction changes really are bad pairs), and
+    fitting the plane on sigma_z instead of 3-D sigma (more planes, but
+    on gravel 39 false cells instead of 1: the strict fit is a useful
+    pair check).
+
 ## Next
 
-- Live on hassel (observe only) during normal runs.
+- Watch it live during normal runs.
 - A labelled test: something box-sized on a gravel path, driven at.
   Recorder at 5 Hz for that, so replays match the live pairs.
 - Then: navigate reads "nearest obstacle ahead" (stop and hold), and
