@@ -41,6 +41,16 @@
           <div class="small text-body-secondary">Fewer landmarks = faster matching. Applies on Start
             (or press Start again while running).</div>
         </div>
+        <div class="mt-2">
+          <label class="form-label small mb-0" for="interval">Update rate</label>
+          <select id="interval" class="form-select form-select-sm">
+            <option value="0">Every frame it can (~4 Hz)</option>
+            <option value="0.4">2.5 Hz (every 2nd frame)</option>
+            <option value="0.5" selected>2 Hz (every 3rd frame)</option>
+            <option value="1">1 Hz</option>
+          </select>
+          <div class="small text-body-secondary">Fewer frames = less CPU. Applies at once.</div>
+        </div>
         <div class="form-check form-switch mt-2">
           <input class="form-check-input" type="checkbox" id="send">
           <label class="form-check-label small" for="send">Send fixes to the xNAV (GAD)</label>
@@ -94,11 +104,14 @@ async function post(body) {
   if (!r.ok) alert("Live: " + (await r.text()).slice(0, 200));
   poll();
 }
-$("start").onclick = () => post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked});
+$("start").onclick = () => post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked, min_interval_s: +$("interval").value});
 $("stop").onclick = () => post({run: false});
+$("interval").onchange = () => {
+  if (running) post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked, min_interval_s: +$("interval").value});
+};
 $("send").onchange = () => {
   if ($("send").checked && !confirm("Send vision fixes to the xNAV as GAD?")) { $("send").checked = false; return; }
-  if (running) post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked});
+  if (running) post({run: true, map: $("map").value, max_sigma: sigmaM(), send: $("send").checked, min_interval_s: +$("interval").value});
 };
 
 // --- strips ---
@@ -174,12 +187,13 @@ async function poll() {
     running = !!st.running;
     $("send").checked = !!st.sending;
     if (st.map) $("map").value = st.map;
+    if (st.min_interval_s != null && document.activeElement !== $("interval")) $("interval").value = String(st.min_interval_s);
     const l = st.last || {};
     $("statusLine").innerHTML = !running ? '<span class="badge text-bg-secondary">stopped</span>' :
       `<span class="badge text-bg-${st.error ? "danger" : "success"}">${st.error || "running"}</span>
        <span class="badge text-bg-${st.sending ? "warning" : "secondary"}">${st.sending ? "sending GAD" : "not sending"}</span>
        ${st.landmarks ?? "?"} landmarks (sigma &lt; ${st.max_sigma >= 1 ? "any" : Math.round(st.max_sigma * 100) + " cm"}) ·
-       solved ${st.solved ?? 0} / ${st.frames ?? 0} · last: ${l.ok ? l.inliers + " inliers" : (l.reason || "–")}`;
+       solved ${st.solved ?? 0} / ${st.frames ?? 0} · ${st.rate_hz ?? "?"} Hz · last: ${l.ok ? l.inliers + " inliers" : (l.reason || "–")}`;
     const nh = await (await fetch("/api/live/history?after=" + lastT)).json();
     if (nh.length) { hist.push(...nh); lastT = nh[nh.length - 1].t; }
     const cut = Date.now() / 1000 - WINDOW_S - 5; while (hist.length && hist[0].t < cut) hist.shift();
