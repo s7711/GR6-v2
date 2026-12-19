@@ -106,10 +106,45 @@ the robot.
     on gravel 39 false cells instead of 1: the strict fit is a useful
     pair check).
 
+## Multi-frame triangulation (added 2026-12-19)
+
+The labelled test: job "Obstacle approaches pool", 22 straight 2 m
+approaches at 15 deg steps to three 20 cm plant pots, stopping 0.6 m
+short, five runs on 2026-12-19 (sun). Each recording has the pots'
+positions (obstacles.json). Scored by replaying the live pipeline, the
+grid cleared at the start of each approach.
+
+- Single pairs put tall points on a pot out behind it: near the
+  direction of travel a 0.12 m baseline gives little parallax, so range
+  along the ray is poor (the pair's sigma_z gate doesn't see it - the
+  error is mostly horizontal). Longer gaps in one flow fail on the near
+  pot.
+- multiframe.py chains the flow of the last LINKS pairs (each already
+  checked forwards-backwards), follows each point back as far as it
+  goes, and triangulates it from all its rays with the refined relative
+  poses, anchored on the newest frame's INS pose. Per-ray angular noise
+  is set so two rays give the pair method's sigma (measured ratio
+  0.92-1.04), so grid.py's thresholds are unchanged. ~17 ms per frame on
+  a Pi 5 on top of the ~245 ms pair.
+- Results, 110 approaches (runs 1-5), live-style 0.4 s steps:
+
+  | links | pot seen | first seen | red at stop | cells behind pot (median) | false cells |
+  |---|---|---|---|---|---|
+  | 0 (pairs) | 105 | 2.00 m | 98 | 30 | 1237 |
+  | 1 | 107 | 1.89 m | 95 | 28 | 856 |
+  | 2 | 107 | 1.91 m | 97 | 22 | 634 |
+  | 3 | 105 | 1.89 m | 96 | 20 | 549 |
+  | 4 | 105 | 1.89 m | 96 | 18 | 527 |
+
+  Live uses 4 (pot points get ~3.5 rays on average). Some of the
+  remaining "behind" cells are real: the pool area's wall and edge lie
+  just beyond the boundary used for scoring. The pool sweep map (pool2)
+  is for scoring against those.
+
 ## Next
 
 - Watch it live during normal runs.
-- A labelled test: something box-sized on a gravel path, driven at.
-  Recorder at 5 Hz for that, so replays match the live pairs.
+- Different objects (flat-sided, low) at the pot positions, then other
+  positions.
 - Then: navigate reads "nearest obstacle ahead" (stop and hold), and
   later plans around the grid.

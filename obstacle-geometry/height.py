@@ -173,6 +173,7 @@ def points(gray_a, gray_b, pose_a, pose_b, K, D, step=STEP_PX):
     good = bool(fit[1] >= MIN_FIT_FRAC and np.degrees(np.linalg.norm(omega[3:])) <= MAX_DIR_CHANGE_DEG
                 and np.degrees(np.linalg.norm(omega[:3])) <= MAX_ROT_CHANGE_DEG)
     return {"good": good, "omega_deg": np.degrees(omega), "pb": pb, "Rb": Rb, "fit": fit, "px": pxb, "px_a": pxa, "X": X, "sigma": sigma, "range_m": rng, "s": s, "t": t,
+            "flow_ba": f_ba, "flow_ab": f_ab,                # for multiframe.Chain
             "sigma_z": np.abs(X2[:, 2] - X[:, 2]) + t * dth}
 
 

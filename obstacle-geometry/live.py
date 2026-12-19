@@ -1,6 +1,8 @@
 """Live obstacle grid: each new camera frame is paired with an earlier one
 the robot has moved far enough from, heights above the ground come from
-the pair (height.py), and they vote into a rolling world-frame grid
+the pair (height.py) - or, with LINKS > 0, from every frame each point can
+be followed back to through the last LINKS pairs (multiframe.py, a longer
+baseline for the same flow) - and they vote into a rolling world-frame grid
 around the robot (grid.py). Observe only: nothing reads the grid yet
 except the Live page and the log.
 
@@ -25,6 +27,7 @@ sys.path.insert(0, str(HERE.parent / "aruco"))
 import coords  # noqa: E402
 import grid as G  # noqa: E402
 import height as Hm  # noqa: E402
+import multiframe as MF  # noqa: E402
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.frame_ipc import FrameReader  # noqa: E402
 from shared.frame_remote import RemoteFrameReader  # noqa: E402
@@ -46,6 +49,7 @@ CORRIDOR_HALF_M = 0.25      # "nearest obstacle ahead": within this of the robot
 CAMERA_STALE_S = 5.0
 NAV_POLL_HZ = 50
 NAV_WAIT_S = 0.5
+LINKS = MF.MAX_LINKS        # multi-frame triangulation over this many pairs; 0 = each pair alone
 CV_THREADS = 2              # leaves cores for vision and the rest
 LOG_DIR = HERE / "data" / "logs"
 RATE_WINDOW_S = 10.0
@@ -123,6 +127,7 @@ class LiveObstacles:
         self.cal_file = cal_path()
         self.K, self.D = load_cal(self.cal_file)
         self.grid = G.ObstacleGrid()
+        self.chain = MF.Chain(max_links=max(LINKS, 1))
         self._frames = collections.deque()     # (t, gray, camera pose)
         self._lock = threading.Lock()
         self._run = threading.Event()
@@ -152,6 +157,7 @@ class LiveObstacles:
         with self._lock:
             self._status.update(running=False)
             self._frames.clear()
+            self.chain.clear()
 
     def clear(self):
         with self._lock:
@@ -280,12 +286,20 @@ class LiveObstacles:
             return self._finish({"reason": "not moving"}, t0)
         ta, ga, pose_a = pair
         P = Hm.points(ga, gray, pose_a, pose_b, self.K, self.D)
+        if LINKS > 0:
+            self.chain.add(ta, t, P, pose_a)
+            if P["good"]:
+                M = self.chain.points(P["px"], pose_b, self.K, self.D)
+                P = dict(P, X=M["X"], sigma=M["sigma"], sigma_z=M["sigma_z"], range_m=M["range_m"], n_rays=M["n_rays"])
         h, _, plane, how = Hm.heights(P, p_imu, C_nb, GROUND_Z_B)
         vote = (P["sigma_z"] < G.MAX_SIGMA_M) & (P["range_m"] < G.MAX_RANGE_M) & (P["range_m"] > G.MIN_RANGE_M)
         rec = {"dt": round(t - ta, 3), "baseline": round(float(np.linalg.norm(pose_b[0] - pose_a[0])), 3),
                "flow": len(P["px"]), "fit": round(P["fit"][1], 3), "plane": how,
                "rot_deg": round(float(np.linalg.norm(P["omega_deg"][:3])), 3),
                "dir_deg": round(float(np.linalg.norm(P["omega_deg"][3:])), 2), "used": P["good"]}
+        if "n_rays" in P and len(P["n_rays"]):
+            rec["links"] = len(self.chain.links)
+            rec["rays"] = round(float(np.mean(P["n_rays"][P["n_rays"] > 0])), 2) if (P["n_rays"] > 0).any() else 0
         with self._lock:
             self._last_view = (gray, P["px"], h, vote & P["good"])
             if P["good"]:
@@ -310,7 +324,8 @@ class LiveObstacles:
             s["pairs"] = s.get("pairs", 0) + int("used" in rec)
             s["used"] = s.get("used", 0) + int(bool(rec.get("used")))
             s["last"] = {k: rec.get(k) for k in ("reason", "used", "fit", "dir_deg", "rot_deg", "plane",
-                                                 "obs_pts", "free_pts", "cells_obs", "ahead_m", "ms", "baseline")}
+                                                 "obs_pts", "free_pts", "cells_obs", "ahead_m", "ms", "baseline",
+                                                 "links", "rays")}
             s["last_time"] = time.time()
             s.pop("error", None)
 
