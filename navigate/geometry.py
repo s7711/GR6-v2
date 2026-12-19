@@ -116,8 +116,54 @@ def project_onto_segment(px, py, ax, ay, bx, by):
     return proj_x, proj_y, t, dist
 
 
+def _segment_bearing(path, i, step):
+    """Bearing of the first non-zero-length segment met walking from
+    vertex i in direction step (+1 = the segment leaving i, -1 = the
+    one arriving at it), or None if there isn't one - so a repeated
+    point can't hide a corner (or invent one: atan2(0, 0) is 0 deg)."""
+    j = i
+    while 0 <= j + step < len(path):
+        a, b = (path[j], path[j + step]) if step > 0 else (path[j + step], path[j])
+        if math.hypot(b.north - a.north, b.east - a.east) > 1e-6:
+            return bearing(a.north, a.east, b.north, b.east)
+        j += step
+    return None
+
+
+def outgoing_bearing(path, i):
+    """Bearing of the path leaving vertex i (see _segment_bearing)."""
+    return _segment_bearing(path, i, +1)
+
+
+def sharp_corners(path, max_turn_deg):
+    """Indices of the interior vertices where the path turns by more
+    than max_turn_deg - PathRunner stops at each one and turns on the
+    spot instead of steering round it (see navigate-prd.md's "Corners:
+    stop and turn"). Empty if max_turn_deg is None."""
+    if max_turn_deg is None:
+        return []
+    corners = []
+    for i in range(1, len(path) - 1):
+        a, b = path[i - 1], path[i]
+        if math.hypot(b.north - a.north, b.east - a.east) <= 1e-6:
+            continue  # a repeated point: the corner goes on its first copy - a leg ending in a zero-length segment would never complete
+        into, out = _segment_bearing(path, i, -1), _segment_bearing(path, i, +1)
+        if into is not None and out is not None and abs(angle_diff(out, into)) > max_turn_deg:
+            corners.append(i)
+    return corners
+
+
+def leg_end(corners, index, last_index):
+    """The vertex the leg containing segment `index` ends at: the first
+    corner after index, or the path's last point if there's none."""
+    for c in corners:
+        if c > index:
+            return c
+    return last_index
+
+
 def find_entry_segment(path, robot_north, robot_east, robot_heading_deg,
-                        max_distance_m, max_heading_deg, lookahead_distance_m):
+                        max_distance_m, max_heading_deg, lookahead_distance_m, corners=()):
     """Scan forward through the path from its start; return the index of
     the first segment within max_distance_m of the robot's position,
     where heading towards the *lookahead point* step() would immediately
@@ -158,7 +204,8 @@ def find_entry_segment(path, robot_north, robot_east, robot_heading_deg,
         _px, _py, _t, dist = project_onto_segment(robot_north, robot_east, a.north, a.east, b.north, b.east)
         if dist > max_distance_m:
             continue
-        result = find_lookahead_point(path, i, robot_north, robot_east, lookahead_distance_m)
+        result = find_lookahead_point(path, i, robot_north, robot_east, lookahead_distance_m,
+                                      leg_end(corners, i, len(path) - 1))
         if result is None:
             continue
         heading_err = heading_error_deg(robot_heading_deg, robot_north, robot_east, result.north, result.east)
@@ -168,13 +215,21 @@ def find_entry_segment(path, robot_north, robot_east, robot_heading_deg,
     return None
 
 
-def find_lookahead_point(path, start_index, robot_north, robot_east, lookahead_distance_m):
+def find_lookahead_point(path, start_index, robot_north, robot_east, lookahead_distance_m, end_index=None):
     """Starting from start_index, find the closest forward projection of
     the robot's position onto the path (the tracking index only ever
     moves forward, matching GR6-v1), then walk forward by
     lookahead_distance_m along the path from that projection to get the
     actual lookahead target. Returns None once start_index is already at
-    the last point (path complete)."""
+    the last point (path complete).
+
+    end_index, if given, treats the path as ending at that vertex - a
+    sharp corner (see sharp_corners): the lookahead runs on past it
+    along the incoming segment rather than round it, so the robot drives
+    to the corner instead of cutting it, and path_complete then means
+    "reached the corner"."""
+    if end_index is not None:
+        path = path[:end_index + 1]
     if start_index >= len(path) - 1:
         return None
 

@@ -858,6 +858,45 @@ paths-organisation problem):
   `jobs`-only step: a small "Turn in place" control on navigate's own
   Run page, separate from any job.
 
+## Corners: stop and turn (added 2026-12-19)
+
+Pure pursuit (0.4 m lookahead) steers round every vertex. A right angle
+gets cut by ~10 cm, and anything much sharper trips the 70 deg
+heading-error abort, or fails the 60 deg entry check when a job starts
+a path at one. So a path with sharp turns had to be split into
+separate paths with `turn_to_heading` job steps between them, which is
+too much work for one long path wandering over an area (Ben, for
+mapping the pool area).
+
+Now `PathRunner` does it itself, for every path (Ben: automatic, not a
+per-path option):
+
+- `geometry.sharp_corners`: vertices where the path turns by more than
+  `corner_turn_deg` (config, 75). Not 45: 21 of the 51 saved paths had
+  a vertex over 45 deg, including the daily figure-8s and the watering
+  paths (up to 63 deg), all of which steer round fine. 75 leaves those
+  unchanged and catches the drawn right angles (76-97 deg: boundaries,
+  lanes, sundial). Zero-length segments are skipped when
+  measuring the turn; a repeated point puts the corner on its first
+  copy.
+- The path is followed leg by leg. Within a leg, the lookahead stops at
+  the corner (`find_lookahead_point(..., end_index)` treats the corner
+  as the path's end and extends past it along the incoming segment),
+  so the robot drives to the vertex instead of cutting it. The entry
+  check and the preview use the same legs.
+- On reaching the corner: stop, then turn on the spot to the next
+  leg's bearing, using the same control and `turn_*` settings as a
+  `turn_to_heading` step (`turn_tolerance_deg` 10). Then tracking
+  carries on from the corner. The state stays `running` throughout, so
+  jobs just waits. Status `corner_turn` is the target heading while
+  turning (Run page: "turning to N°"). The pump is off while turning.
+- Turning has its own stall check (`turn_stall_min_deg` in
+  `stall_check_window_s`); the distance stall window restarts after the
+  turn. Accuracy and GNSS/lost holds apply as usual.
+
+Absent `corner_turn_deg` (the `/record/forward` mini-path runner's
+copies, old tests) = no corners, the old behaviour.
+
 ## Open question: heading-error aborts on jagged paths
 
 A real run aborted on a heading-error breach, suspected by the

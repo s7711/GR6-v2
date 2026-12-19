@@ -40,6 +40,13 @@ class PathRunner:
         self._last_robot_local = None
         self.last_status = {}
         self._stall_guard = StallGuard(self.config["stall_check_window_s"], self.config["stall_min_distance_m"])
+        # Corners: stop and turn (see navigate-prd.md). corner_turn_deg
+        # absent/None = no corners, the old steer-round-everything
+        # behaviour (the /record/forward mini-path runner, tests).
+        self.corners = []
+        self.corner = None  # {"index", "heading_deg"} while turning on the spot at a corner
+        self._turn_stall_guard = StallGuard(self.config["stall_check_window_s"],
+                                            self.config.get("turn_stall_min_deg", 0.0))
 
     def load_path(self, points: list) -> dict:
         """points: stored path dicts (lat/lon/speed_mps/pump/clearance_m),
@@ -63,7 +70,11 @@ class PathRunner:
                 ref_lat, ref_lon = geometry.path_reference(points)
                 self.path_ref = (ref_lat, ref_lon)
                 self.path = geometry.path_to_local(points, ref_lat, ref_lon)
+                self.corners = geometry.sharp_corners(self.path, self.config.get("corner_turn_deg"))
             return {"ok": True}
+
+    def _leg_end(self, index):
+        return geometry.leg_end(self.corners, index, len(self.path) - 1)
 
     def entry_check(self, robot_lat, robot_lon, robot_heading_deg) -> dict:
         """{"ok": True, "index": i} if a valid entry segment exists, else
@@ -79,7 +90,7 @@ class PathRunner:
             index = geometry.find_entry_segment(
                 self.path, robot_north, robot_east, robot_heading_deg,
                 self.config["entry_max_distance_m"], self.config["entry_max_heading_deg"],
-                self.config["lookahead_distance_m"],
+                self.config["lookahead_distance_m"], self.corners,
             )
             if index is not None:
                 return {"ok": True, "index": index}
@@ -101,7 +112,8 @@ class PathRunner:
                     # lookahead-based measure here keeps this diagnostic
                     # message consistent with what actually gated entry.
                     lookahead = geometry.find_lookahead_point(
-                        self.path, i, robot_north, robot_east, self.config["lookahead_distance_m"]
+                        self.path, i, robot_north, robot_east, self.config["lookahead_distance_m"],
+                        self._leg_end(i),
                     )
                     if lookahead is None:
                         continue
@@ -125,6 +137,8 @@ class PathRunner:
             if not check["ok"]:
                 return check
             self.tracked_index = check["index"]
+            self.corner = None
+            self.last_status["corner_turn"] = None
             self.state = "running"
             self.abort_reason = None
             self.distance_travelled_m = 0.0
@@ -168,6 +182,7 @@ class PathRunner:
             if self.state != "running":
                 return
             self._stall_guard.clear()
+            self._turn_stall_guard.clear()
             self._last_robot_local = None
             self.last_status["gnss_hold"] = reason
             self.last_status["left_mps"] = 0.0
@@ -203,7 +218,7 @@ class PathRunner:
             index = geometry.find_entry_segment(
                 self.path, robot_north, robot_east, robot_heading_deg,
                 self.config["entry_max_distance_m"], self.config["entry_max_heading_deg"],
-                self.config["lookahead_distance_m"],
+                self.config["lookahead_distance_m"], self.corners,
             )
             if index is None:
                 offset = geometry.nearest_segment_offset(self.path, robot_north, robot_east, robot_heading_deg)
@@ -211,7 +226,8 @@ class PathRunner:
                 self.last_status["heading_error_deg"] = offset["heading_error_deg"]
                 return
             result = geometry.find_lookahead_point(
-                self.path, index, robot_north, robot_east, self.config["lookahead_distance_m"]
+                self.path, index, robot_north, robot_east, self.config["lookahead_distance_m"],
+                self._leg_end(index),
             )
             if result is None:
                 return
@@ -249,6 +265,10 @@ class PathRunner:
                 self._abort(f"localisation accuracy {horizontal_accuracy_m:.2f}m exceeds limit {limit:.2f}m")
                 return
 
+            if self.corner is not None:
+                if self._step_corner_turn(robot_heading_deg, robot_north, robot_east):
+                    return  # still turning (or aborted)
+
             stalled = self._stall_guard.stalled(
                 (robot_north, robot_east), self.now(),
                 lambda a, b: math.hypot(b[0] - a[0], b[1] - a[1]),
@@ -259,11 +279,15 @@ class PathRunner:
                 self._abort(f"moved only {stalled:.2f}m in {window_s:.1f}s (limit {min_m:.2f}m) - stuck?")
                 return
 
+            end = self._leg_end(self.tracked_index)
             result = geometry.find_lookahead_point(
                 self.path, self.tracked_index, robot_north, robot_east,
-                self.config["lookahead_distance_m"],
+                self.config["lookahead_distance_m"], end,
             )
             if result is None or result.path_complete:
+                if end < len(self.path) - 1:
+                    self._start_corner_turn(end, robot_heading_deg)
+                    return
                 self._finish()
                 return
             self.tracked_index = result.tracked_index
@@ -334,6 +358,53 @@ class PathRunner:
             self.last_status["target_speed_mps"] = result.speed_mps
             self.last_status["left_mps"] = left
             self.last_status["right_mps"] = right
+
+    def _start_corner_turn(self, index, robot_heading_deg):
+        """Reached a sharp corner: stop, then turn on the spot to the
+        next leg's bearing (see _step_corner_turn)."""
+        self.corner = {"index": index, "heading_deg": geometry.outgoing_bearing(self.path, index)}
+        self.last_status["corner_turn"] = self.corner["heading_deg"]
+        self._turn_stall_guard.reset(robot_heading_deg, self.now())
+        self.send_velocity(0.0, 0.0)
+        self.send_pump(False)  # don't water one spot while turning
+        self.last_status["left_mps"] = 0.0
+        self.last_status["right_mps"] = 0.0
+        logging.info("[navigate] Corner at point %d: turning to %.0fdeg", index, self.corner["heading_deg"])
+
+    def _step_corner_turn(self, robot_heading_deg, robot_north, robot_east):
+        """One tick of the turn at a corner - the same control as
+        TurnRunner (turn_control.py), with the same turn_* settings.
+        Returns True while still turning (or if it aborted); False once
+        within turn_tolerance_deg, having moved tracking on to the next
+        leg so the caller carries straight on with the normal step()."""
+        heading_err = geometry.angle_diff(self.corner["heading_deg"], robot_heading_deg)
+        self.last_status["heading_error_deg"] = heading_err
+        if abs(heading_err) <= self.config["turn_tolerance_deg"]:
+            self.tracked_index = self.corner["index"]
+            self.corner = None
+            self.last_status["corner_turn"] = None
+            # Restart the "hasn't moved" window: turning on the spot
+            # covers almost no distance.
+            self._stall_guard.reset((robot_north, robot_east), self.now())
+            return False
+        stalled = self._turn_stall_guard.stalled(
+            robot_heading_deg, self.now(), lambda a, b: abs(geometry.angle_diff(b, a)),
+        )
+        if stalled is not None:
+            self._abort(f"corner turn: turned only {stalled:.1f}deg in {self.config['stall_check_window_s']:.1f}s "
+                        f"(limit {self.config['turn_stall_min_deg']:.1f}deg) - stuck?")
+            return True
+        turn_rate = self.config["turn_gain"] * math.radians(heading_err)
+        max_rate = self.config["turn_max_rate_rad_s"]
+        turn_rate = max(-max_rate, min(max_rate, turn_rate))
+        left, right = geometry.differential_drive(
+            0.0, turn_rate, self.config["wheel_base_m"], self.config["turn_max_mps"]
+        )
+        self.send_velocity(left, right)
+        self.send_pump(False)
+        self.last_status["left_mps"] = left
+        self.last_status["right_mps"] = right
+        return True
 
     def _abort(self, reason):
         self.state = "aborted"

@@ -103,6 +103,14 @@ CONTROL_CONFIG = {
     "stall_min_distance_m": service_cfg["stall_min_distance_m"],
     "path_max_speed_mps": service_cfg["path_max_speed_mps"],
     "motor_max_speed_mps": service_cfg["motor_max_speed_mps"],
+    # Corners: stop and turn (navigate-prd.md) - the turn uses the same
+    # settings as a turn_to_heading step.
+    "corner_turn_deg": service_cfg["corner_turn_deg"],
+    "turn_tolerance_deg": service_cfg["turn_tolerance_deg"],
+    "turn_gain": service_cfg["turn_gain"],
+    "turn_max_rate_rad_s": service_cfg["turn_max_rate_rad_s"],
+    "turn_max_mps": service_cfg["turn_max_mps"],
+    "turn_stall_min_deg": service_cfg["turn_stall_min_deg"],
 }
 
 TURN_CONFIG = {

@@ -373,3 +373,139 @@ class TestPreview(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- Corners: stop and turn (2026-12-19) ---------------------------------
+
+import math as _math
+
+import geometry as _geometry
+
+CORNER_CONFIG = {
+    **CONFIG,
+    "heading_gain": 0.8, "cte_gain": 0.15, "max_heading_correction_deg": 70, "entry_max_heading_deg": 60,
+    "path_max_speed_mps": 0.35, "motor_max_speed_mps": 0.5,
+    "corner_turn_deg": 45, "turn_tolerance_deg": 10.0, "turn_gain": 1.0,
+    "turn_max_rate_rad_s": 0.5, "turn_max_mps": 0.15, "turn_stall_min_deg": 5.0,
+}
+REF_LAT, REF_LON = 52.2, -1.5
+
+
+def _ll(north, east):
+    lat, lon, _alt = _geometry.ned_to_lla(north, east, 0.0, REF_LAT, REF_LON, 0.0)
+    return lat, lon
+
+
+def _path(*ne, speed=0.3):
+    return [{"lat": _ll(n, e)[0], "lon": _ll(n, e)[1], "speed_mps": speed, "pump": False, "clearance_m": 0.3}
+            for n, e in ne]
+
+
+class SimRobot:
+    """Differential-drive kinematics, integrating whatever the runner
+    last commanded - enough to check the runner's own logic end to end."""
+
+    def __init__(self, north, east, heading_deg, wheel_base_m):
+        self.north, self.east, self.heading = north, east, heading_deg
+        self.wheel_base_m = wheel_base_m
+        self.left = self.right = 0.0
+        self.track = []
+
+    def send_velocity(self, left, right):
+        self.left, self.right = left, right
+
+    def advance(self, dt):
+        v = (self.left + self.right) / 2
+        w = (self.left - self.right) / self.wheel_base_m  # positive = clockwise = heading increases
+        self.heading = (self.heading + _math.degrees(w * dt)) % 360
+        self.north += v * dt * _math.cos(_math.radians(self.heading))
+        self.east += v * dt * _math.sin(_math.radians(self.heading))
+        self.track.append((self.north, self.east))
+
+
+def _drive(points, start, config=CORNER_CONFIG, max_s=300):
+    clock = FakeClock()
+    robot = SimRobot(*start, config["wheel_base_m"])
+    runner = PathRunner(config, robot.send_velocity, lambda on: None, now=clock)
+    runner.load_path(points)
+    lat, lon = _ll(robot.north, robot.east)
+    started = runner.start(lat, lon, robot.heading)
+    turns = []
+    for _ in range(int(max_s / 0.1)):
+        if runner.state != "running":
+            break
+        lat, lon = _ll(robot.north, robot.east)
+        runner.step(lat, lon, robot.heading, 0.02)
+        if runner.status().get("corner_turn") is not None and (not turns or turns[-1] != runner.status()["corner_turn"]):
+            turns.append(runner.status()["corner_turn"])
+        robot.advance(0.1)
+        clock.advance(0.1)
+    return runner, robot, started, turns
+
+
+class TestSharpCorners(unittest.TestCase):
+    def _local(self, *ne):
+        return _geometry.path_to_local(_path(*ne), REF_LAT, REF_LON)
+
+    def test_right_angle_is_a_corner(self):
+        self.assertEqual(_geometry.sharp_corners(self._local((0, 0), (5, 0), (5, 5)), 45), [1])
+
+    def test_gentle_bend_is_not(self):
+        self.assertEqual(_geometry.sharp_corners(self._local((0, 0), (5, 0), (10, 3)), 45), [])
+
+    def test_repeated_point_neither_hides_nor_invents_a_corner(self):
+        self.assertEqual(_geometry.sharp_corners(self._local((0, 0), (5, 0), (5, 0), (5, 5)), 45), [1])
+        self.assertEqual(_geometry.sharp_corners(self._local((0, 0), (5, 0), (5, 0), (10, 0)), 45), [])
+
+    def test_off_when_threshold_is_none(self):
+        self.assertEqual(_geometry.sharp_corners(self._local((0, 0), (5, 0), (5, 5)), None), [])
+
+    def test_leg_end(self):
+        self.assertEqual(_geometry.leg_end([2, 5], 0, 8), 2)
+        self.assertEqual(_geometry.leg_end([2, 5], 2, 8), 5)
+        self.assertEqual(_geometry.leg_end([2, 5], 5, 8), 8)
+
+
+class TestCornerTurn(unittest.TestCase):
+    def test_right_angle_corner_stops_turns_and_finishes(self):
+        runner, robot, started, turns = _drive(_path((0, 0), (3, 0), (3, 3)), (0, 0, 0))
+        self.assertTrue(started["ok"])
+        self.assertEqual(runner.state, "stopped_ok", runner.abort_reason)
+        self.assertEqual(len(turns), 1)
+        self.assertAlmostEqual(turns[0], 90, delta=0.5)
+        # Didn't cut the corner: still on the first leg (east ~0) until
+        # level with it, and finished at the end of the second.
+        self.assertLess(max(abs(e) for n, e in robot.track if n < 2.9), 0.05)
+        self.assertLess(_math.hypot(robot.north - 3, robot.east - 3), 0.1)
+
+    def test_sharp_corner_aborted_before_and_now_completes(self):
+        # The behaviour this replaces: steering round a ~140 deg corner
+        # at 0.4 m lookahead trips the 70 deg heading-error limit.
+        path = _path((0, 0), (3, 0), (1, 1.5))
+        config = {**CORNER_CONFIG, "corner_turn_deg": None}
+        runner, _robot, _started, turns = _drive(path, (0, 0, 0), config)
+        self.assertEqual(turns, [])
+        self.assertEqual(runner.state, "aborted")
+        runner, robot, _started, turns = _drive(path, (0, 0, 0))
+        self.assertEqual(runner.state, "stopped_ok", runner.abort_reason)
+        self.assertEqual(len(turns), 1)
+        self.assertLess(_math.hypot(robot.north - 1, robot.east - 1.5), 0.1)
+
+    def test_hairpin(self):
+        runner, robot, _started, turns = _drive(_path((0, 0), (3, 0), (3, 0.5), (0, 0.5)), (0, 0, 0))
+        self.assertEqual(runner.state, "stopped_ok", runner.abort_reason)
+        self.assertEqual(len(turns), 2)
+        self.assertLess(_math.hypot(robot.north - 0, robot.east - 0.5), 0.1)
+
+    def test_turn_that_does_not_move_aborts_as_stuck(self):
+        clock = FakeClock()
+        recorder = Recorder()
+        runner = PathRunner(CORNER_CONFIG, recorder.send_velocity, recorder.send_pump, now=clock)
+        runner.load_path(_path((0, 0), (3, 0), (3, 3)))
+        lat, lon = _ll(3.0, 0.0)
+        runner.start(*_ll(2.9, 0.0), 0.0)
+        for _ in range(80):  # sitting at the corner, heading never changes
+            runner.step(lat, lon, 0.0, 0.02)
+            clock.advance(0.1)
+        self.assertEqual(runner.state, "aborted")
+        self.assertIn("corner turn", runner.abort_reason)

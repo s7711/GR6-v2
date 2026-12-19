@@ -171,6 +171,9 @@ connectWs("/ws/navigate", (msg) => {
   // happening here. gnss_hold itself is the reason text, shown beside it.
   if (msg.state === "running" && msg.gnss_hold) {
     document.getElementById("stat-state").textContent = "GNSS recovery";
+  } else if (msg.state === "running" && msg.corner_turn != null) {
+    // Stopped at a sharp corner, turning on the spot (see control.py).
+    document.getElementById("stat-state").textContent = `turning to ${Math.round(msg.corner_turn)}°`;
   }
   // Jogging while a run is in progress would fight navigate's own
   // auto commands via drive's control arbiter (manual briefly
