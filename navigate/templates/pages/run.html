@@ -162,6 +162,7 @@ document.getElementById("turn-btn").addEventListener("click", () => {
 const joystickEl = document.getElementById("jog-pad");  // the jog pad (was the joystick)
 const pathSelect = document.getElementById("path-select");
 let displayedPathName = null; // whichever path's points are currently drawn on the map
+let wasRunning = false;
 
 connectWs("/ws/navigate", (msg) => {
   fillFields("stat-", msg);
@@ -183,7 +184,12 @@ connectWs("/ws/navigate", (msg) => {
   // it got loaded - the Paths page's own Run button, or a job driving
   // navigate directly, both load a path without this page's own Load
   // button ever being clicked (see navigate-prd.md's "Path entry").
-  if (msg.path_name && msg.path_name !== displayedPathName) {
+  // Also on every new run: "Go to start" re-saves one path under the
+  // same name each time, so the name alone left the previous run's line
+  // drawn (found 2026-12-19).
+  const runStarted = running && !wasRunning;
+  wasRunning = running;
+  if (msg.path_name && (msg.path_name !== displayedPathName || runStarted)) {
     displayedPathName = msg.path_name;
     if ([...pathSelect.options].some((o) => o.value === msg.path_name)) {
       pathSelect.value = msg.path_name;

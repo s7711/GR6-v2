@@ -136,9 +136,10 @@ function updateMap() {
     const steps = job.steps;
     currentJobSteps = steps;
     fillStartSteps();
+    // Fetched afresh every time, not cached: paths get re-saved under the
+    // same name ("Go to start" on every use), and a cache kept the old line.
     const names = [...new Set(steps.map((s) => s.path).filter(Boolean))];
-    const toFetch = names.filter((n) => !(n in pathPointsCache));
-    Promise.all(toFetch.map((pathName) =>
+    Promise.all(names.map((pathName) =>
       fetch(`/api/navigate-paths/${encodeURIComponent(pathName)}`)
         .then((r) => (r.ok ? r.json() : []))
         .then((points) => { pathPointsCache[pathName] = points; })
@@ -217,6 +218,7 @@ function stepDescription(index) {
 
 const joystickEl = document.getElementById("jog-pad");  // the jog pad (was the joystick)
 let displayedJobName = null; // whichever job's steps are currently drawn on the map
+let wasRunning = false;
 
 connectWs("/ws/jobs", (msg) => {
   fillFields("stat-", msg);
@@ -233,7 +235,12 @@ connectWs("/ws/jobs", (msg) => {
   // started - a mission driving this job directly loads it without
   // this page's own dropdown ever being touched, same gap navigate's
   // own Run page had (see navigate-prd.md's "Path entry").
-  if (msg.job_name && msg.job_name !== displayedJobName) {
+  // Also on every new run: "Go to start" re-saves one job and path under
+  // the same names each time, so the name alone left the previous run's
+  // line drawn (found 2026-12-19).
+  const runStarted = running && !wasRunning;
+  wasRunning = running;
+  if (msg.job_name && (msg.job_name !== displayedJobName || runStarted)) {
     displayedJobName = msg.job_name;
     if ([...jobSelect.options].some((o) => o.value === msg.job_name)) {
       jobSelect.value = msg.job_name;
