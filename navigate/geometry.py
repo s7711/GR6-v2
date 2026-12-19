@@ -198,7 +198,18 @@ def find_entry_segment(path, robot_north, robot_east, robot_heading_deg,
     "where tracking would send me next" direction at any distance from
     the path — and it's the exact same point step() itself would use,
     so this check is literally "would the very next tracking step
-    accept this entry," not an approximation of it."""
+    accept this entry," not an approximation of it.
+
+    For the same reason a candidate is skipped when the cross-track
+    error step() would compute from it exceeds that segment's
+    clearance_m: step() would abort on its first tick. Found live
+    2026-12-19 resuming the "Pool sweep" (parallel lines 1.2 m apart):
+    the neighbouring line, 0.95 m away and earlier in the path, passed
+    the distance and heading tests, was chosen first, and the run
+    aborted at once on its 0.5 m clearance although the robot sat on
+    the right line further on. The scan stays in path order (not
+    "nearest"), so the figure-8 behaviour above is unchanged; only
+    entries that are certain to fail are removed."""
     for i in range(len(path) - 1):
         a, b = path[i], path[i + 1]
         _px, _py, _t, dist = project_onto_segment(robot_north, robot_east, a.north, a.east, b.north, b.east)
@@ -210,6 +221,10 @@ def find_entry_segment(path, robot_north, robot_east, robot_heading_deg,
             continue
         heading_err = heading_error_deg(robot_heading_deg, robot_north, robot_east, result.north, result.east)
         if abs(heading_err) > max_heading_deg:
+            continue
+        # Would step()'s first tick from here abort on clearance? Then this
+        # is not an entry - keep scanning (see the docstring, 2026-12-19).
+        if abs(result.cross_track_error_m) > path[result.tracked_index].clearance_m:
             continue
         return i
     return None

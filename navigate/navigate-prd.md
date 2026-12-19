@@ -392,6 +392,13 @@ Reused from GR6-v1 almost as-is, with the one real fix:
   on any mission with more than a few jobs. Still comfortably under
   `max_heading_correction_deg`'s 70°, so a genuinely bad entry still
   aborts once actually tracking, not just waved through here.
+- **(c) within clearance (2026-12-19)**: a segment also has to pass the
+  clearance test step() applies on its first tick (cross-track error
+  from that entry within the tracked segment's `clearance_m`).
+  Otherwise the run aborts at once. Found resuming the "Pool sweep",
+  where parallel lines 1.2 m apart meant an earlier, neighbouring line
+  0.95 m away was taken first. The scan is still first-match in path
+  order, not nearest, so self-crossing paths behave as before.
 - **Fixed from v1**: if no segment qualifies, this is surfaced to the
   operator (distance + angle to the nearest candidate segment shown on
   the run-path page), not silently ignored. The operator drives closer

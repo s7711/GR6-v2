@@ -216,6 +216,34 @@ class TestFindEntrySegment(unittest.TestCase):
         )
         self.assertEqual(index, 0)
 
+    def test_skips_a_neighbouring_parallel_line_outside_its_clearance(self):
+        # The 2026-12-19 "Pool sweep" resume: two eastbound lines 0.95 m
+        # apart, joined by a loop. The robot sits on the second line,
+        # part way through a turn (heading 120). The first line is
+        # within max_distance_m and its lookahead heading passes too,
+        # so it used to be chosen - and step() then aborted at once on
+        # a 0.95 m cross-track against the 0.5 m clearance.
+        def p(n, e):
+            return PathPoint(north=n, east=e, speed_mps=0.3, pump=False, clearance_m=0.5)
+        path = [p(0, 0), p(0, 10), p(5, 10), p(5, -1), p(0.95, -1), p(0.95, 10)]
+        args = dict(robot_north=0.95, robot_east=5, robot_heading_deg=120,
+                    max_distance_m=1.0, max_heading_deg=60, lookahead_distance_m=0.4)
+        # Without clearance limits the first line still qualifies (the old choice) ...
+        wide = [PathPoint(q.north, q.east, q.speed_mps, q.pump, 2.0) for q in path]
+        self.assertEqual(geometry.find_entry_segment(wide, **args), 0)
+        # ... with the real 0.5 m clearance the scan goes on to the robot's own line.
+        self.assertEqual(geometry.find_entry_segment(path, **args), 4)
+
+    def test_no_entry_when_outside_the_clearance_of_every_candidate(self):
+        # 0.7 m beside a straight path with 0.5 m clearance: within
+        # max_distance_m, but step() would abort, so there is no entry.
+        path = _straight_north_path()
+        index = geometry.find_entry_segment(
+            path, robot_north=5, robot_east=0.7, robot_heading_deg=0,
+            max_distance_m=1.0, max_heading_deg=60, lookahead_distance_m=0.4,
+        )
+        self.assertIsNone(index)
+
 
 class TestNearestSegmentOffset(unittest.TestCase):
     def test_off_path_to_the_east_has_positive_cross_track_error(self):
