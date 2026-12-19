@@ -70,6 +70,18 @@ DATASETS = {
                "held_out": True,
                "note": "Large-area grid, GNSS on, after the reset with att -179.72 / ata 0.2, 2026-12-15; "
                        "stopped at step 48 of 159 (a car had to move); held out"},
+    # 2026-12-19, pool area: "Obstacle approaches pool" (22 approaches at 15 deg steps to three plant
+    # pots, labels in each recording's obstacles.json), sunny with strong shadows. Runs 1 and 2;
+    # 261219_110800 is 2 Hz, the rest 5 Hz. For an area map whose walls and edges can score the
+    # obstacle detector (Ben).
+    "pool1": {"recordings": ["261219_110800", "261219_110946", "261219_111911", "261219_113810"],
+              "note": "Pool area obstacle approaches, runs 1 and 2, 2026-12-19 (sunny)"},
+    # 2026-12-19 15:02-15:39, "Pool sweep" job: four passes over the whole pool area (east-west,
+    # north-south, both diagonals), 1.2 m line spacing, stop-and-turn at the line ends, pots
+    # still in place. Ben: map the area from this evenly spaced set, not the obstacle approaches.
+    # The three 55-65 frame recordings between these two are the jam recovery and are left out.
+    "pool2": {"recordings": ["261219_150258", "261219_151157"],
+              "note": "Pool sweep, four passes over the pool area, 2026-12-19 (low sun)"},
 }
 # Combined data sets for maps of the large area (Ben, 2026-12-13): areaN, see glossary.md.
 # Only use with quality=True (tracks.py --quality), so frames with a doubtful INS or poor
