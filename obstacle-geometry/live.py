@@ -46,6 +46,7 @@ MIN_BASELINE_M = 0.04       # pair a frame with the newest earlier one at least 
 MAX_PAIR_AGE_S = 1.2        # ...and no older than this
 FRAME_KEEP_S = 1.5
 CORRIDOR_HALF_M = 0.25      # "nearest obstacle ahead": within this of the robot's centre line
+NEAR_M = 1.2                # ahead()'s "near" cells: within this of the IMU (navigate's turn check needs ~0.7)
 CAMERA_STALE_S = 5.0
 NAV_POLL_HZ = 50
 NAV_WAIT_S = 0.5
@@ -189,15 +190,20 @@ class LiveObstacles:
 
     def ahead(self):
         """Nearest obstacle cell ahead of the robot, for navigate's obstacle
-        stop: {"ahead_m": m or None, "age_s": age of the robot pose it's
+        stop: {"ahead_m": m or None, "near": [[north, east] (m) of each
+        obstacle cell within NEAR_M, relative to the IMU] - for its turn
+        check - and "age_s": age of the robot pose it's
         measured from, or None}. The pose updates every frame, moving or
         not, so a stale age means this service has stopped, not the robot."""
         with self._lock:
             robot, at = self._robot, self._robot_at
             cells = self.grid.snapshot() if robot else []
         if robot is None:
-            return {"ahead_m": None, "age_s": None}
-        return {"ahead_m": nearest_ahead(cells, robot[:2], robot[2]), "age_s": round(time.time() - at, 2)}
+            return {"ahead_m": None, "near": [], "age_s": None}
+        n0, e0 = robot[:2]
+        near = [[round(n - n0, 3), round(e - e0, 3)] for n, e, st, _ in cells
+                if st and (n - n0) ** 2 + (e - e0) ** 2 <= NEAR_M ** 2]
+        return {"ahead_m": nearest_ahead(cells, robot[:2], robot[2]), "near": near, "age_s": round(time.time() - at, 2)}
 
     def view_jpeg(self):
         with self._lock:

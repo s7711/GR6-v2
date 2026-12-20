@@ -94,8 +94,12 @@ zero_velocity = ZeroVelocityGad(cfg["xnav_ip"], service_cfg["lost_hold_zupt_sd_m
 # Obstacle stop - see obstacle_stop.py. Off unless config says so; its
 # own never-swept event log, as GNSS_HOLD_LOG_NAME.
 OBSTACLE_STOP_LOG_NAME = "obstacle_stop_log.jsonl"
+ROBOT_FOOTPRINT = {  # turn check's outline, from the axle centre (Ben, 2026-12-20)
+    "front": service_cfg.get("robot_front_m", 0.18), "rear": service_cfg.get("robot_rear_m", 0.31),
+    "half_width": service_cfg.get("robot_width_m", 0.467) / 2, "axle_back": service_cfg.get("axle_behind_imu_m", 0.083)}
 obstacle_stop = ObstacleStop(service_cfg.get("obstacle_stop", False), service_cfg.get("obstacle_stop_m", 0.5),
-                             service_cfg.get("obstacle_stop_max_age_s", 1.0))
+                             service_cfg.get("obstacle_stop_max_age_s", 1.0), ROBOT_FOOTPRINT,
+                             service_cfg.get("obstacle_turn_margin_m", 0.2))
 OBSTACLE_POLL_HZ = 5
 OBSTACLE_TIMEOUT_S = 0.3
 
@@ -543,8 +547,10 @@ def _stopped_for_obstacle(position, now):
     """Obstacle stop (obstacle_stop.py): True if the path run was just
     aborted for an obstacle ahead. Not during a corner's turn on the spot."""
     status = runner.status()
-    if status["state"] != "running" or status.get("corner_turn") is not None:
+    if status["state"] != "running":
         return False
+    if status.get("corner_turn") is not None:
+        return _turn_blocked(runner, status["corner_turn"], position, now)
     reason = obstacle_stop.reason(now)
     if reason is None:
         return False
@@ -556,6 +562,22 @@ def _stopped_for_obstacle(position, now):
     return True
 
 
+def _turn_blocked(run, target_heading_deg, position, now):
+    """Turn check (obstacle_stop.py): True if this turn on the spot (to
+    target, the short way, as the turn goes) was just aborted because it
+    would sweep the robot too close to an obstacle."""
+    turn_deg = geometry.angle_diff(target_heading_deg, position["heading_deg"])
+    reason = obstacle_stop.turn_reason(position["heading_deg"], turn_deg, now)
+    if reason is None:
+        return False
+    _write_obstacle_stop_event({"event": "turn", "turn_deg": round(turn_deg, 1), "lat": position["lat"],
+                                "lon": position["lon"], "heading_deg": position["heading_deg"],
+                                "running": _active_run_label(), "path_name": _current_path_name, "reason": reason})
+    logging.warning("[navigate] Obstacle turn check: %s", reason)
+    run.abort_if_running(reason)
+    return True
+
+
 def _obstacle_poll_loop():
     """Polls obstacle-geometry's nearest obstacle ahead while the
     obstacle stop is on - its own thread, never the control loop's (a
@@ -563,14 +585,14 @@ def _obstacle_poll_loop():
     url = None
     while True:
         if obstacle_stop.enabled:
-            ahead_m = age_s = None
+            ahead_m = age_s = near = None
             try:
                 url = url or peer_url("obstacle-geometry") + "/api/live/ahead"
                 body = requests.get(url, timeout=OBSTACLE_TIMEOUT_S).json()
-                ahead_m, age_s = body.get("ahead_m"), body.get("age_s")
+                ahead_m, age_s, near = body.get("ahead_m"), body.get("age_s"), body.get("near")
             except Exception:
                 pass  # not running / not configured: no report, which obstacle_stop treats as stale
-            obstacle_stop.report(ahead_m, age_s, time.monotonic())
+            obstacle_stop.report(ahead_m, age_s, time.monotonic(), near)
         time.sleep(1.0 / OBSTACLE_POLL_HZ)
 
 
@@ -582,6 +604,9 @@ def _step_path_run(position, now):
 
 
 def _step_turn(position, now):
+    if (turn_runner.status()["state"] == "running" and turn_runner.target_heading_deg is not None
+            and _turn_blocked(turn_runner, turn_runner.target_heading_deg, position, now)):
+        return
     if not _held_for_gnss(turn_runner, position, now) and not _held_when_lost(turn_runner, position, now):
         turn_runner.step(position["heading_deg"])
 

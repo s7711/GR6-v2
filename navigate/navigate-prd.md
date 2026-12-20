@@ -1219,3 +1219,24 @@ than `obstacle_stop_m` (0.5 m) ahead of the IMU. Details and reasons in
 - Path runs only, not turns or a path's corner turns. A missing or stale
   (> `obstacle_stop_max_age_s`) report is ignored, not a stop.
 - Polled at 5 Hz on its own thread, never from the control loop.
+
+First live test, 2026-12-20 14:00 (pool area, stop on, 0.5 m): straight
+at the brick, the box and the hose reel, each path ending past the
+object - all three aborted at 0.49-0.50 m (first seen 1.1-1.8 m out),
+coasting ~6 cm. No stop on ~17 m of lead-ins. A normal approach to the
+box ending 0.6 m from its centre also stopped (0.45 m, IMU 0.71 m from
+the centre): the distance is to the object's near face, not its centre.
+
+### Turn check (2026-12-20)
+
+Same switch. Turning on the spot swings the back corners out to 0.39 m
+from the axle (robot 467 mm wide, back 310 mm behind the axle - Ben),
+and turns wander, so the straight-ahead stop doesn't cover it. Every
+tick of a turn on the spot (turn_to_heading or a path's corner turn),
+navigate sweeps the robot's outline (`robot_*` settings) from its
+heading to the target, the short way as the turn goes, against
+obstacle-geometry's obstacle cells within 1.2 m of the IMU (its
+`/api/live/ahead` "near" list); closer than `obstacle_turn_margin_m`
+(0.20 m) aborts the turn. After an obstacle stop (object ~0.52 m ahead
+of the axle) a turn of up to ~125 deg either way passes; turning fully
+round needs a back-up first.

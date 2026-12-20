@@ -24,26 +24,64 @@ What counts:
   obstacle-geometry stopped) is ignored, not a stop - this is an extra,
   not something a run depends on. The page shows it as stale.
 
+Turn check (same day, same switch): turning on the spot sweeps the
+whole robot round its axle centre - the back corners swing out to
+0.39 m, and turns wander. Before and during every turn on the spot (a
+turn_to_heading step or a path's corner turn), the robot's outline
+(`robot_*` settings, Ben's measurements) is swept from the current
+heading to the target the short way round, the way the turn goes; an
+obstacle cell (obstacle-geometry's "near" cells, within 1.2 m) closer to
+it than `obstacle_turn_margin_m` at any point aborts the turn. So after
+an obstacle stop the robot can turn a little but has to back away
+before turning round.
+
 ObstacleStop only decides; app.py polls obstacle-geometry (off the
 control thread) and does the abort.
 """
 
+import math
 import time
+
+import numpy as np
+
+SWEEP_STEP_DEG = 5.0
+
+
+def sweep_clearance(cells_ne, imu_heading_deg, turn_deg, footprint):
+    """Least distance (m) from any cell to the robot's outline while it
+    turns on the spot by turn_deg (signed, + clockwise) from
+    imu_heading_deg, or None with no cells. cells_ne: [[north, east]]
+    relative to the IMU. footprint: {"front", "rear", "half_width"} from
+    the axle centre, "axle_back": axle centre behind the IMU."""
+    if not cells_ne:
+        return None
+    h0 = math.radians(imu_heading_deg)
+    rel = np.asarray(cells_ne, float) + footprint["axle_back"] * np.array([math.cos(h0), math.sin(h0)])
+    n = max(2, int(abs(turn_deg) / SWEEP_STEP_DEG) + 2)
+    psi = np.radians(imu_heading_deg + np.linspace(0.0, turn_deg, n))[:, None]
+    x = rel[:, 0] * np.cos(psi) + rel[:, 1] * np.sin(psi)       # forward, per heading x cell
+    y = -rel[:, 0] * np.sin(psi) + rel[:, 1] * np.cos(psi)      # right
+    dx = np.maximum(np.maximum(-footprint["rear"] - x, x - footprint["front"]), 0.0)
+    dy = np.maximum(np.abs(y) - footprint["half_width"], 0.0)
+    return float(np.hypot(dx, dy).min())
 
 
 class ObstacleStop:
-    def __init__(self, enabled: bool, stop_m: float, max_age_s: float):
+    def __init__(self, enabled: bool, stop_m: float, max_age_s: float, footprint: dict = None, turn_margin_m: float = 0.2):
         self.enabled = bool(enabled)
         self.stop_m = stop_m
         self.max_age_s = max_age_s
+        self.footprint = footprint
+        self.turn_margin_m = turn_margin_m
         self._ahead_m = None
+        self._near = []
         self._age_s = None        # obstacle-geometry's own age for the report
         self._received_at = None  # monotonic time we got it
 
-    def report(self, ahead_m, age_s, now: float):
+    def report(self, ahead_m, age_s, now: float, near=None):
         """A reply from obstacle-geometry's /api/live/ahead (None, None if
         it didn't answer)."""
-        self._ahead_m, self._age_s = ahead_m, age_s
+        self._ahead_m, self._age_s, self._near = ahead_m, age_s, near or []
         self._received_at = None if age_s is None else now
 
     def fresh_ahead_m(self, now: float):
@@ -63,7 +101,23 @@ class ObstacleStop:
             return f"obstacle {ahead:.2f} m ahead (obstacle_stop_m {self.stop_m:.2f})"
         return None
 
+    def turn_reason(self, heading_deg: float, turn_deg: float, now: float):
+        """The abort reason if turning on the spot by turn_deg (signed)
+        from heading_deg would bring the robot within turn_margin_m of an
+        obstacle cell, else None."""
+        if not self.enabled or self.footprint is None:
+            return None
+        fresh, _ = self.fresh_ahead_m(now)
+        if not fresh:
+            return None
+        clear = sweep_clearance(self._near, heading_deg, turn_deg, self.footprint)
+        if clear is not None and clear < self.turn_margin_m:
+            return (f"turning {turn_deg:+.0f}deg would pass {clear:.2f} m from an obstacle "
+                    f"(obstacle_turn_margin_m {self.turn_margin_m:.2f})")
+        return None
+
     def status(self, now: float = None):
         now = time.monotonic() if now is None else now
         fresh, ahead = self.fresh_ahead_m(now)
-        return {"enabled": self.enabled, "stop_m": self.stop_m, "fresh": fresh, "ahead_m": ahead}
+        return {"enabled": self.enabled, "stop_m": self.stop_m, "turn_margin_m": self.turn_margin_m,
+                "fresh": fresh, "ahead_m": ahead, "near_cells": len(self._near)}

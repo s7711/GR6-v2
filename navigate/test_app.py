@@ -870,10 +870,10 @@ class ObstacleStopTestCase(unittest.TestCase):
 
     def setUp(self):
         GnssHoldTestCase.setUp(self)
-        app.obstacle_stop = app.ObstacleStop(True, 0.5, 1.0)
+        app.obstacle_stop = app.ObstacleStop(True, 0.5, 1.0, app.ROBOT_FOOTPRINT, 0.2)
 
     def tearDown(self):
-        app.obstacle_stop = app.ObstacleStop(False, 0.5, 1.0)
+        app.obstacle_stop = app.ObstacleStop(False, 0.5, 1.0, app.ROBOT_FOOTPRINT, 0.2)
 
     def _tick(self, ahead_m, age_s=0.1, dt=0.1):
         self.clock += dt
@@ -919,10 +919,20 @@ class ObstacleStopTestCase(unittest.TestCase):
         self.assertEqual(app.runner.status()["state"], "running")
         self.assertEqual(self._events(), [])
 
-    def test_turns_dont_stop(self):
-        self._start_turn()
-        self._tick(0.2)
+    def test_turns_dont_stop_for_whats_ahead_only_for_what_they_sweep(self):
+        self._start_turn()                 # 0 -> 90 deg
+        self._tick(0.2)                    # ahead, but no "near" cells: the turn check has nothing
         self.assertEqual(app.turn_runner.status()["state"], "running")
+        self.clock += 0.1
+        app.obstacle_stop.report(None, 0.1, self.clock, [[-0.161, -0.443]])  # 0.21 m off the left side: turning right swings the back-left corner into it
+        self._set_position(52.2, -1.5, 0)
+        with patch.object(app.time, "monotonic", return_value=self.clock):
+            app._control_tick()
+        status = app.turn_runner.status()
+        self.assertEqual(status["state"], "aborted")
+        self.assertIn("would pass", status["abort_reason"])
+        [ev] = self._events()
+        self.assertEqual((ev["event"], ev["running"]), ("turn", "turn"))
 
     def test_switch_on_and_off_over_http(self):
         r = self.client.post("/control/obstacle-stop", json={"enabled": False, "stop_m": 0.7}).get_json()
