@@ -134,6 +134,7 @@ class LiveObstacles:
         self._status = {"running": False}
         self._history = collections.deque(maxlen=200)
         self._robot = None                     # (north, east, heading) of the IMU, latest pair
+        self._robot_at = None                  # time.time() of that pose, for ahead()'s age
         self._last_view = None                 # (gray B, px, heights, voting mask)
         self._log = RotatingJsonlLog(LOG_DIR, 3600, 14)
         self._started = False
@@ -185,6 +186,18 @@ class LiveObstacles:
         out = [[round((n - n0) * 100), round((e - e0) * 100), st, round(hm * 100)] for n, e, st, hm in cells]
         return {"robot": {"heading": round(hdg, 1)}, "cell_cm": round(G.CELL_M * 100),
                 "cells": out, "ahead_m": nearest_ahead(cells, (n0, e0), hdg)}
+
+    def ahead(self):
+        """Nearest obstacle cell ahead of the robot, for navigate's obstacle
+        stop: {"ahead_m": m or None, "age_s": age of the robot pose it's
+        measured from, or None}. The pose updates every frame, moving or
+        not, so a stale age means this service has stopped, not the robot."""
+        with self._lock:
+            robot, at = self._robot, self._robot_at
+            cells = self.grid.snapshot() if robot else []
+        if robot is None:
+            return {"ahead_m": None, "age_s": None}
+        return {"ahead_m": nearest_ahead(cells, robot[:2], robot[2]), "age_s": round(time.time() - at, 2)}
 
     def view_jpeg(self):
         with self._lock:
@@ -281,6 +294,7 @@ class LiveObstacles:
                     break
             self._frames.append((t, gray, pose_b))
             self._robot = (p_imu[0], p_imu[1], nav["Heading"])
+            self._robot_at = time.time()
             self.grid.prune(p_imu, nav["Heading"])
         if pair is None:
             return self._finish({"reason": "not moving"}, t0)

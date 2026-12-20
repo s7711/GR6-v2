@@ -861,5 +861,79 @@ class GnssHoldTestCase(unittest.TestCase):
         self.assertEqual(last["gnss_pos_reject"], 3)
 
 
+class ObstacleStopTestCase(unittest.TestCase):
+    """The obstacle stop, end to end through _control_tick() - see
+    obstacle_stop.py. Borrows GnssHoldTestCase's helpers."""
+
+    _set_position = NavigateAppTestCase._set_position
+    _start_turn = GnssHoldTestCase._start_turn
+
+    def setUp(self):
+        GnssHoldTestCase.setUp(self)
+        app.obstacle_stop = app.ObstacleStop(True, 0.5, 1.0)
+
+    def tearDown(self):
+        app.obstacle_stop = app.ObstacleStop(False, 0.5, 1.0)
+
+    def _tick(self, ahead_m, age_s=0.1, dt=0.1):
+        self.clock += dt
+        self.runner_clock[0] += dt
+        app.obstacle_stop.report(ahead_m, age_s, self.clock)
+        self._set_position(52.2, -1.5, 0)
+        with patch.object(app.time, "monotonic", return_value=self.clock):
+            app._control_tick()
+
+    def _start_run(self):
+        self._set_position(52.2, -1.5, 0)
+        self.assertTrue(self.client.post("/control/start").get_json()["ok"])
+        self._tick(None)
+        self.assertEqual(app.runner.status()["state"], "running")
+
+    def _events(self):
+        path = app.PATHS_DIR / app.OBSTACLE_STOP_LOG_NAME
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_an_obstacle_inside_stop_m_aborts_the_run(self):
+        self._start_run()
+        self._tick(0.8)
+        self.assertEqual(app.runner.status()["state"], "running")
+        self._tick(0.45)
+        status = app.runner.status()
+        self.assertEqual(status["state"], "aborted")
+        self.assertIn("obstacle 0.45 m ahead", status["abort_reason"])
+        self.assertEqual(self.recorder.velocity_calls[-1], (0.0, 0.0))
+        [stop] = self._events()
+        self.assertEqual((stop["event"], stop["ahead_m"], stop["path_name"]), ("stop", 0.45, "loop"))
+
+    def test_off_means_no_stop(self):
+        app.obstacle_stop.enabled = False
+        self._start_run()
+        self._tick(0.2)
+        self.assertEqual(app.runner.status()["state"], "running")
+
+    def test_a_stale_report_is_ignored(self):
+        self._start_run()
+        self._tick(0.2, age_s=1.5)
+        self.assertEqual(app.runner.status()["state"], "running")
+        self._tick(None, age_s=None)  # obstacle-geometry not answering
+        self.assertEqual(app.runner.status()["state"], "running")
+        self.assertEqual(self._events(), [])
+
+    def test_turns_dont_stop(self):
+        self._start_turn()
+        self._tick(0.2)
+        self.assertEqual(app.turn_runner.status()["state"], "running")
+
+    def test_switch_on_and_off_over_http(self):
+        r = self.client.post("/control/obstacle-stop", json={"enabled": False, "stop_m": 0.7}).get_json()
+        self.assertEqual((r["enabled"], r["stop_m"]), (False, 0.7))
+        self.assertTrue(self.client.post("/control/obstacle-stop", json={"enabled": True}).get_json()["enabled"])
+        self.assertEqual(self.client.post("/control/obstacle-stop", json={"stop_m": 9}).status_code, 400)
+        self.assertTrue(self.client.get("/control/obstacle-stop").get_json()["enabled"])
+
+    def test_obstacle_stop_is_in_the_feed(self):
+        self.assertIn("obstacle_stop", app._snapshot())
+
+
 if __name__ == "__main__":
     unittest.main()

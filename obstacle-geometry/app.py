@@ -1,7 +1,8 @@
 """obstacle-geometry service: obstacles from camera geometry alone - pairs
 of frames with their INS poses give heights above the ground, which
 vote into a rolling world-frame grid around the robot (live.py).
-Observe only for now. Its Live page shows the grid and the latest frame.
+navigate can stop a path run on it (its obstacle_stop setting, off by
+default). Its Live page shows the grid and the latest frame.
 See obstacle-geometry-prd.md.
 """
 import json
@@ -68,6 +69,12 @@ def api_live_set():
 @app.get("/api/live/grid")
 def api_live_grid():
     return jsonify(_live.snapshot())
+
+
+@app.get("/api/live/ahead")
+def api_live_ahead():
+    """Nearest obstacle ahead - polled by navigate's obstacle stop."""
+    return jsonify(_live.ahead())
 
 
 @app.get("/api/live/frame.jpg")

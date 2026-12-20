@@ -30,6 +30,7 @@ from control import PathRunner  # noqa: E402
 from feed import NavigateFeedServer  # noqa: E402
 from gnss_hold import GnssHold  # noqa: E402
 from lost_hold import LostHold, ZeroVelocityGad  # noqa: E402
+from obstacle_stop import ObstacleStop  # noqa: E402
 from turn_control import TurnRunner  # noqa: E402
 from jog_move import JogMover  # noqa: E402
 
@@ -89,6 +90,14 @@ LOST_HOLD_LOG_NAME = "lost_hold_log.jsonl"
 lost_hold = LostHold(service_cfg["lost_hold_accuracy_m"], service_cfg["lost_hold_s"],
                      service_cfg["lost_hold_max_cycles"], service_cfg["lost_hold_zupt_hz"])
 zero_velocity = ZeroVelocityGad(cfg["xnav_ip"], service_cfg["lost_hold_zupt_sd_mps"])
+
+# Obstacle stop - see obstacle_stop.py. Off unless config says so; its
+# own never-swept event log, as GNSS_HOLD_LOG_NAME.
+OBSTACLE_STOP_LOG_NAME = "obstacle_stop_log.jsonl"
+obstacle_stop = ObstacleStop(service_cfg.get("obstacle_stop", False), service_cfg.get("obstacle_stop_m", 0.5),
+                             service_cfg.get("obstacle_stop_max_age_s", 1.0))
+OBSTACLE_POLL_HZ = 5
+OBSTACLE_TIMEOUT_S = 0.3
 
 CONTROL_CONFIG = {
     "entry_max_distance_m": service_cfg["entry_max_distance_m"],
@@ -526,7 +535,48 @@ def _held_when_lost(run, position, now):
     return True
 
 
+def _write_obstacle_stop_event(entry):
+    _debug_log_queue.put((PATHS_DIR / OBSTACLE_STOP_LOG_NAME, json.dumps({"t": time.time(), **entry}, default=str) + "\n"))
+
+
+def _stopped_for_obstacle(position, now):
+    """Obstacle stop (obstacle_stop.py): True if the path run was just
+    aborted for an obstacle ahead. Not during a corner's turn on the spot."""
+    status = runner.status()
+    if status["state"] != "running" or status.get("corner_turn") is not None:
+        return False
+    reason = obstacle_stop.reason(now)
+    if reason is None:
+        return False
+    _write_obstacle_stop_event({"event": "stop", "ahead_m": obstacle_stop.fresh_ahead_m(now)[1],
+                                "stop_m": obstacle_stop.stop_m, "lat": position["lat"], "lon": position["lon"],
+                                "heading_deg": position["heading_deg"], "path_name": _current_path_name})
+    logging.warning("[navigate] Obstacle stop: %s", reason)
+    runner.abort_if_running(reason)
+    return True
+
+
+def _obstacle_poll_loop():
+    """Polls obstacle-geometry's nearest obstacle ahead while the
+    obstacle stop is on - its own thread, never the control loop's (a
+    slow or absent obstacle-geometry must not stall a tick)."""
+    url = None
+    while True:
+        if obstacle_stop.enabled:
+            ahead_m = age_s = None
+            try:
+                url = url or peer_url("obstacle-geometry") + "/api/live/ahead"
+                body = requests.get(url, timeout=OBSTACLE_TIMEOUT_S).json()
+                ahead_m, age_s = body.get("ahead_m"), body.get("age_s")
+            except Exception:
+                pass  # not running / not configured: no report, which obstacle_stop treats as stale
+            obstacle_stop.report(ahead_m, age_s, time.monotonic())
+        time.sleep(1.0 / OBSTACLE_POLL_HZ)
+
+
 def _step_path_run(position, now):
+    if _stopped_for_obstacle(position, now):
+        return
     if not _held_for_gnss(runner, position, now) and not _held_when_lost(runner, position, now):
         runner.step(position["lat"], position["lon"], position["heading_deg"], position["horizontal_accuracy_m"])
 
@@ -1002,9 +1052,30 @@ def _snapshot():
     # same as _current_position() itself.
     position = _current_position()
     heading_deg = position["heading_deg"] if position is not None else None
+    extra = {"heading_deg": heading_deg, "obstacle_stop": obstacle_stop.status()}
     if _active_kind == "turn":
-        return {**turn_runner.status(), "path_name": None, "heading_deg": heading_deg}
-    return {**runner.status(), "path_name": _current_path_name, "heading_deg": heading_deg}
+        return {**turn_runner.status(), "path_name": None, **extra}
+    return {**runner.status(), "path_name": _current_path_name, **extra}
+
+
+@app.route("/control/obstacle-stop", methods=["GET", "POST"])
+def control_obstacle_stop():
+    """GET: the obstacle stop's state. POST {"enabled": bool, "stop_m":
+    optional}: switch it until navigate restarts (config.yaml's
+    obstacle_stop is the default at start)."""
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        if "enabled" in body:
+            obstacle_stop.enabled = bool(body["enabled"])
+            if not obstacle_stop.enabled:
+                obstacle_stop.report(None, None, time.monotonic())
+        if body.get("stop_m") is not None:
+            stop_m = float(body["stop_m"])
+            if not 0.1 <= stop_m <= 3.0:
+                abort(400)
+            obstacle_stop.stop_m = stop_m
+        logging.warning("[navigate] Obstacle stop %s (%.2f m)", "on" if obstacle_stop.enabled else "off", obstacle_stop.stop_m)
+    return jsonify(obstacle_stop.status())
 
 
 @sock.route("/ws/navigate")
@@ -1060,6 +1131,7 @@ if __name__ == "__main__":
     drive_client.start()
     threading.Thread(target=_control_loop, daemon=True).start()
     threading.Thread(target=_debug_log_writer_loop, daemon=True).start()
+    threading.Thread(target=_obstacle_poll_loop, daemon=True).start()
 
     feed = NavigateFeedServer(service_cfg["navigate_feed_socket"], _snapshot, service_cfg["navigate_feed_hz"])
     feed.start()

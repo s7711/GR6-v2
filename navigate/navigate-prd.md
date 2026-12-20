@@ -1200,3 +1200,22 @@ path's start, line up on it. Run by the jobs service (`/go-to-start`
 proxies to its `/control/go-to-start`); see jobs-prd.md's "Go to start"
 for the limits (asks over 1 m, refuses over 3 m). Creates the path
 "Go to start", overwritten each time.
+
+## Obstacle stop (2026-12-20)
+
+Abort a path run when obstacle-geometry (its new `/api/live/ahead`) sees
+an obstacle cell within 0.25 m of the robot's centre line and closer
+than `obstacle_stop_m` (0.5 m) ahead of the IMU. Details and reasons in
+`obstacle_stop.py`; events in `navigate/data/obstacle_stop_log.jsonl`.
+
+- **Off by default** (`obstacle_stop: false`) - Ben: "we don't want this
+  robot stopping all the time"; the detector still makes some false
+  cells. `POST /control/obstacle-stop {"enabled": bool, "stop_m": m}`
+  switches it until navigate restarts; GET shows it. Also in the
+  navigate feed as `obstacle_stop`.
+- **Abort, not hold**: the grid only changes while the robot moves, so
+  a hold would never clear. The reason ("obstacle 0.45 m ahead") goes to
+  jobs like any other abort, for whoever recovers the run.
+- Path runs only, not turns or a path's corner turns. A missing or stale
+  (> `obstacle_stop_max_age_s`) report is ignored, not a stop.
+- Polled at 5 Hz on its own thread, never from the control loop.
