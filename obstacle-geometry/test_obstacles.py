@@ -225,6 +225,23 @@ class GridTest(unittest.TestCase):
             g.update(*self.pts(1.0, 0.0, 0.0), t=t)
         self.assertEqual([c for c in g.snapshot() if c[2] == 1], [])
 
+    def test_tall_points_outweigh_ground_at_an_obstacles_base(self):
+        # a pot's cell: a few tall points among more confident ground points
+        g = G.ObstacleGrid()
+        for t in range(2):
+            Xo, ho, so, ro = self.pts(1.0, 0.0, 0.15, k=5)
+            Xg, hg, sg, rg = self.pts(1.0, 0.0, 0.0, k=12)
+            g.update(np.vstack([Xo, Xg]), np.r_[ho, hg], np.r_[so, sg], np.r_[ro, rg], t=t)
+        self.assertEqual(len([c for c in g.snapshot() if c[2] == 1]), 1)
+
+    def test_a_stray_tall_point_doesnt_beat_much_ground(self):
+        g = G.ObstacleGrid()
+        for t in range(3):
+            Xo, ho, so, ro = self.pts(1.0, 0.0, 0.15, k=1)
+            Xg, hg, sg, rg = self.pts(1.0, 0.0, 0.0, k=20)
+            g.update(np.vstack([Xo, Xg]), np.r_[ho, hg], np.r_[so, sg], np.r_[ro, rg], t=t)
+        self.assertEqual([c for c in g.snapshot() if c[2] == 1], [])
+
     def test_vague_points_dont_vote(self):
         g = G.ObstacleGrid()
         X, h, s, r = self.pts(1.0, 0.0, 0.3)

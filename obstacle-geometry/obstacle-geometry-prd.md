@@ -141,6 +141,36 @@ grid cleared at the start of each approach.
   just beyond the boundary used for scoring. The pool sweep map (pool2)
   is for scoring against those.
 
+## Tall points outweigh ground (2026-12-20)
+
+Run 6 (same pots, morning, the first with links 4 live) missed two
+approaches that pairs saw. The pots' points were there, but each 5 cm
+cell takes a per-pair majority of tall against confident ground points,
+and multi-frame triangulation makes far more of the points round a
+pot's base confident ground, so they outvoted it. grid.py now counts each
+tall point OBS_WEIGHT times. 132 approaches (runs 1-6):
+
+| | pot seen | first seen | red at stop | behind | false cells |
+|---|---|---|---|---|---|
+| pairs | 127 | 2.02 m | 119 | 32 | 1529 |
+| links 4, weight 1 | 125 | 1.89 m | 116 | 19 | 667 |
+| links 4, weight 2 | 128 | 1.90 m | 123 | 22 | 763 |
+| links 4, weight 4 | 129 | 1.91 m | 128 | 24 | 822 |
+
+Weight 4 chosen. The boundary run (below) barely moves with the weight.
+
+## Boundary run (2026-12-20)
+
+Job "Boundary approaches pool": 23 straight 2 m approaches square to the
+pool-area boundary and the sundial, stopping 0.45 m inside the drawn
+line (skipping the north grass edge and the lobe towards the stables).
+Truth is the pool2 vision map: cells with at least two well-placed
+landmarks 8 cm - 3 m above the ground under the map's keyframes
+(bird's-eye in data/birdseye/). Red cells on ground the robot has driven
+over are certainly false. Links 4: structure seen ahead on 22 of 23
+approaches, first at a median ~1.8 m; false red cells per approach
+median 0-1 (weight 1: 61 in all, weight 4: 86).
+
 ## Next
 
 - Watch it live during normal runs.

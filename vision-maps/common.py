@@ -80,6 +80,8 @@ DATASETS = {
     # north-south, both diagonals), 1.2 m line spacing, stop-and-turn at the line ends, pots
     # still in place. Ben: map the area from this evenly spaced set, not the obstacle approaches.
     # The three 55-65 frame recordings between these two are the jam recovery and are left out.
+    "pool3": {"recordings": ["261219_150258", "261219_151157", "261220_105826"],
+              "note": "Both pool sweeps: 2026-12-19 (low sun, fading) and 2026-12-20 (late morning, sunny spells)"},
     "pool2": {"recordings": ["261219_150258", "261219_151157"],
               "note": "Pool sweep, four passes over the pool area, 2026-12-19 (low sun)"},
 }

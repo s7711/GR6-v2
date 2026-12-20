@@ -1,8 +1,9 @@
 """Rolling obstacle grid in world (map NED) coordinates around the robot.
 
-Each frame pair's points vote once per cell: "obstacle" if most of the
-cell's confident points stand more than OBS_H_M above the ground,
-"ground" if most lie within FREE_H_M of it. A cell keeps a clamped
+Each frame pair's points vote once per cell: "obstacle" if the cell's
+confident tall points (more than OBS_H_M above the ground), counted
+OBS_WEIGHT times each, outnumber its confident ground points (within
+FREE_H_M of it), otherwise "ground". A cell keeps a clamped
 log-odds score, so one bad pair can't make or clear an obstacle. Cells
 more than KEEP_AHEAD_M from the robot, or more than KEEP_BEHIND_M
 behind it, are forgotten (Ben, 2026-12-18: remembering or forgetting is
@@ -22,6 +23,11 @@ MAX_RANGE_M = 2.0           # points further than this don't vote: beyond ~2 m g
                             # (figure-8 261218_132333: height p90 2.5 cm at 1.5-2 m, 9 cm at 2.5-3 m,
                             # 15 cm at 3-3.5 m, while sigma_z said ~1.5 cm) and false obstacles follow
 MIN_RANGE_M = 0.5           # ground is first seen ~0.5 m ahead; nearer votes were mostly bad
+OBS_WEIGHT = 4.0            # a tall point outweighs this many ground points in its cell. Multi-frame
+                            # triangulation makes many more base-of-the-pot points confident ground,
+                            # which outvoted the pot (2026-12-20, 132 approaches, links 4): weight 1 ->
+                            # pot red at the stop 116, 2 -> 123, 4 -> 128 (pairs alone 119); false
+                            # cells 667 / 763 / 822 (pairs 1529); boundary run unchanged
 L_OBS, L_FREE = 0.9, -0.45
 L_MIN, L_MAX = -2.0, 3.5
 L_SHOW_OBS = 1.5            # two agreeing pairs make an obstacle
@@ -57,8 +63,9 @@ class ObstacleGrid:
                 s[1] += 1
         for key, (n_obs, n_free, hmax) in stats.items():
             c = self.cells.setdefault(key, [0.0, 0.0, t])
-            c[0] = min(L_MAX, max(L_MIN, c[0] + (L_OBS if n_obs > n_free else L_FREE)))
-            if n_obs > n_free:
+            tall = OBS_WEIGHT * n_obs > n_free
+            c[0] = min(L_MAX, max(L_MIN, c[0] + (L_OBS if tall else L_FREE)))
+            if tall:
                 c[1] = max(c[1], hmax)
             c[2] = t
         return int(obs.sum()), int(free.sum())
