@@ -171,6 +171,25 @@ over are certainly false. Links 4: structure seen ahead on 22 of 23
 approaches, first at a median ~1.8 m; false red cells per approach
 median 0-1 (weight 1: 61 in all, weight 4: 86).
 
+## Objects and the height threshold (2026-12-20)
+
+Objects run (261220_123604 + 123816): the pots swapped for a brick lying
+flat (6-7 cm, brown spot), a plain cardboard box (9 cm, grey) and a hose
+reel on legs (black; stops 0.75 m short). With 4 links the heights are
+precise enough that the threshold decides: points on the brick top out
+at ~5 cm and on the box at ~7.6 cm (heights read ~1.5 cm low at an
+object's top), so at 8 cm the brick was "correctly" ignored.
+
+| threshold | reel | brick | box | false cells, objects / pots 5+6 | boundary, red on driven ground |
+|---|---|---|---|---|---|
+| 8 cm | 6/6 | 1/10 | 4/7 | 109 / 289 | 86 |
+| 6 cm | 6/6 | 2/10 | 7/7 | 172 / 364 | 104 |
+| 5 cm | 6/6 | 9/10 | 7/7 | 201 / 403 | 111 |
+
+(approaches where seen.) OBS_H_M is now 5 cm (FREE_H_M 3.5 cm). Ben: the
+robot can't climb even ~2 cm, which this method can't separate from
+gravel yet.
+
 ## Next
 
 - Watch it live during normal runs.

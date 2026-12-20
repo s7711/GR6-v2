@@ -14,9 +14,13 @@ import math
 import numpy as np
 
 CELL_M = 0.05
-OBS_H_M = 0.08              # higher than this above the ground: obstacle
+OBS_H_M = 0.05              # higher than this above the ground: obstacle. Was 0.08 until 2026-12-20:
+                            # heights read ~1.5 cm low at an object's top, so a flat brick (6-7 cm)
+                            # needs 5 cm (objects run: brick 1/10 -> 9/10 approaches; false cells
+                            # +30-85%, see obstacle-geometry-prd.md). Ben: the robot can't climb even
+                            # ~2 cm, but that's beyond this method for now
 OBS_SIGMA_K = 3.0           # ...and by at least this many of the point's own height sigma
-FREE_H_M = 0.04             # within this of the ground: ground
+FREE_H_M = 0.035            # within this of the ground: ground (kept 1.5 cm under OBS_H_M)
 FREE_MAX_SIGMA_M = 0.02     # ...if the height is this certain
 MAX_SIGMA_M = 0.05          # points with a vaguer height don't vote at all
 MAX_RANGE_M = 2.0           # points further than this don't vote: beyond ~2 m ground reads high
