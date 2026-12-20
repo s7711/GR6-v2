@@ -313,7 +313,7 @@ services:
     key_expires: "2027-06-01"        # an ordinary key can't read its own expiry - warnings from 30 days before
     boundary_file: gr6-ai/data/boundary.json   # hard limit: {"keep_in": [[lat, lon], ...], "keep_out": [[[lat, lon], ...]]} - private
     max_actions_per_incident: 20
-    max_incidents_per_job: 3         # within 2 hours; then it's left for Ben
+    max_incidents_per_job: 50         # within 2 hours; then it's left for Ben
     daily_spend_limit_usd: 1.0
     prices_usd_per_mtok:             # [input, output] - for the spend figures; check against Anthropic's pricing page
       claude-haiku-5-5: [0.10, 0.50]
