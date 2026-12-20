@@ -141,7 +141,7 @@ class LiveObstacles:
         self._last_view = None                 # (gray B, px, heights, voting mask)
         self._log = RotatingJsonlLog(LOG_DIR, 3600, 14)
         self._started = False
-        self._layer = Layer(HERE / "data", "obstacles", title="Obstacles seen", kind="cells", color="#dc3545",
+        self._layer = Layer(HERE / "data", "obstacles", title="Obstacles seen", kind="cells", color="#d63384",
                             cell_m=G.CELL_M, order=40)
         self._layer_at = 0.0                   # time.time() of the last layer write
         self._layer_t = None                   # newest cell update time (frame clock) already written

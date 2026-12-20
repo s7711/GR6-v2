@@ -177,8 +177,9 @@ as the logs: no registration, the viewer only reads.
 - `layer.json` - how to show it: `title`, `kind` (`image`, `features`
   or `cells`), and optional `color`, `default_on`, `order` (higher draws
   on top), `timeless` (ignore the age filter - boundaries, maps,
-  the scale-factor map), `cell_m` and `value` (`{"field", "min", "max"}`,
-  colour scale for cells), and for images `image` (file name) and
+  the scale-factor map), `cell_m` and `value` (`{"field", "min", "max", "unit"}`,
+  colour scale for cells, blue to red; the key shows the scale, not a
+  colour), and for images `image` (file name) and
   `bounds` (`{"north", "south", "east", "west"}`, degrees).
 - `*.jsonl` - the features, one JSON object per line. Growing layers
   write one file per day (`yymmdd.jsonl`) so past days never change;
@@ -234,8 +235,11 @@ and square cells coloured by age or value.
 | gr6-ai | `boundary` | features (polygons) | at startup, from its boundary file |
 | gr6-ai | `incidents` | features (points) | per incident, recovered / gave up, with the report |
 | wheelspeed | `scale-factor` | cells | with each save of its map |
+| network | `wifi-strongest`, `wifi-<access point>` | cells (dBm, 1 m) | each scan with a position (the scanner already logged lat/lon) |
 
-Not yet: a WiFi map (network would have to log signal strength with
-position - it scans, but doesn't record where); clicking a feature for
+Wheelspeed and WiFi are timeless (Ben, 2026-12-20): the latest value per
+cell always shows, whatever the age filter.
+
+Not yet: clicking a feature for
 its details (incident report, recording); live layers between Refreshes
 (only the robot marker moves on its own).

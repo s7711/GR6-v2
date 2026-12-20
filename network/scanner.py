@@ -106,7 +106,8 @@ def scan_device(device: str, ssid_filter: list[str]) -> dict[str, int]:
     return _parse_scan(result.stdout, ssid_filter)
 
 
-def run_scan_loop(scanner_state, nav_client, ssid_filter: list[str], log, bssid_names: dict[str, str]) -> None:
+def run_scan_loop(scanner_state, nav_client, ssid_filter: list[str], log, bssid_names: dict[str, str],
+                  wifi_layers=None) -> None:
     """Runs forever — scans whichever device scanner_state currently
     names, logs one row per scan, and just waits (polling scanner_state
     at _IDLE_POLL_S) whenever nothing's set. `log` is a
@@ -120,7 +121,7 @@ def run_scan_loop(scanner_state, nav_client, ssid_filter: list[str], log, bssid_
     _control_loop), the rule became "all logging is a separate thread",
     everywhere, rather than judging each spot as safe or not on its own."""
     record_queue: "queue.Queue" = queue.Queue()
-    threading.Thread(target=_scan_log_writer_loop, args=(record_queue, log), daemon=True).start()
+    threading.Thread(target=_scan_log_writer_loop, args=(record_queue, log, wifi_layers), daemon=True).start()
 
     while True:
         device = scanner_state.get_device()
@@ -164,6 +165,11 @@ def _scan_tick(device: str, ssid_filter: list[str], nav_client, bssid_names: dic
     return True
 
 
-def _scan_log_writer_loop(record_queue: "queue.Queue", log) -> None:
+def _scan_log_writer_loop(record_queue: "queue.Queue", log, wifi_layers=None) -> None:
+    """Writes each scan to the log and (if given, added 2026-12-20) to the
+    WiFi map layers - wifi_layer.WifiLayers, for viewer's Map page."""
     while True:
-        log.append(record_queue.get())
+        record = record_queue.get()
+        log.append(record)
+        if wifi_layers is not None:
+            wifi_layers.add(record)

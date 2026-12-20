@@ -28,6 +28,7 @@ from shared.web import manager_url, use_shared_static, use_shared_templates  # n
 
 import nm  # noqa: E402
 import scanner  # noqa: E402
+import wifi_layer  # noqa: E402 - WiFi map layers for viewer's Map page
 from scanner_state import ScannerState  # noqa: E402
 
 cfg = load_config()
@@ -325,7 +326,8 @@ if __name__ == "__main__":
     scan_log.start()
     threading.Thread(
         target=scanner.run_scan_loop,
-        args=(scanner_state, nav_client, service_cfg["scan_ssid_filter"], scan_log, BSSID_NAMES),
+        args=(scanner_state, nav_client, service_cfg["scan_ssid_filter"], scan_log, BSSID_NAMES,
+              wifi_layer.WifiLayers(DATA_DIR)),
         daemon=True,
     ).start()
     app.run(host=service_cfg["host"], port=service_cfg["port"], threaded=True)

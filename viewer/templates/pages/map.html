@@ -58,6 +58,8 @@ const data = {};               // id -> prepared features
 const images = {};             // id -> {img, modified}
 let fitted = false;
 
+// The value colour scale (valueColor below) as a CSS swatch, for the panel and legend.
+const GRADIENT = "linear-gradient(90deg, rgb(33,102,172), rgb(247,247,247), rgb(178,24,43))";
 const PALETTE = ["#0d6efd", "#d63384", "#198754", "#6f42c1", "#fd7e14", "#20c997", "#6c757d"];
 
 function sinceValue() {
@@ -121,7 +123,8 @@ function buildPanel() {
       <label class="form-check-label small" for="ly-${i}"></label>`;
     div.querySelector("label").textContent = `${l.title}` + (l.timeless ? "" : "");
     const sw = document.createElement("span");
-    sw.style.cssText = `display:inline-block;width:10px;height:10px;margin-left:6px;background:${l.color || PALETTE[i % PALETTE.length]}`;
+    sw.style.cssText = l.value ? `display:inline-block;width:30px;height:10px;margin-left:6px;background:${GRADIENT}`
+      : `display:inline-block;width:10px;height:10px;margin-left:6px;background:${l.color || PALETTE[i % PALETTE.length]}`;
     div.querySelector("label").appendChild(sw);
     div.querySelector("input").addEventListener("change", (e) => { enabled[l.id] = e.target.checked; loadAndDraw(); });
     list.appendChild(div);
@@ -185,13 +188,17 @@ function render(since) {
     }
     if (!enabled[l.id]) return;
     const feats = data[l.id] || [];
-    legend.push(`<span style="display:inline-block;width:10px;height:10px;background:${l.color}"></span> ${escapeHtml(l.title)}`);
+    const scale = l.value;
+    if (scale) {
+      const unit = scale.unit ? " " + escapeHtml(scale.unit) : "";
+      legend.push(`${escapeHtml(l.title)}: ${scale.min}${unit} <span style="display:inline-block;width:40px;height:10px;background:${GRADIENT}"></span> ${scale.max}${unit}`);
+    } else {
+      legend.push(`<span style="display:inline-block;width:10px;height:10px;background:${l.color}"></span> ${escapeHtml(l.title)}`);
+    }
     if (l.kind === "cells") {
-      const scale = l.value;
       const items = feats.map((f) => ({ lat: f.lat, lon: f.lon, t: f.t, v: f.v }));
       map.setLayer(l.id, [], { ...base, cells: { size_m: l.cell_m || 0.1, items },
         colorFn: (p) => (scale ? valueColor(p.v, scale) : rgba(l.color, 0.85 * ageAlpha(p.t))) });
-      if (scale) legend.push(`<span class="text-body-secondary">${escapeHtml(scale.field)} ${scale.min} (blue) - ${scale.max} (red)</span>`);
       return;
     }
     const lines = [], polys = [], points = [];
