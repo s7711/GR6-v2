@@ -26,6 +26,7 @@ import ledger as ledger_module  # noqa: E402
 import robot_io  # noqa: E402
 from shared.config import load_config  # noqa: E402
 from shared.feed_client import FeedClient  # noqa: E402
+from shared.layers import Layer  # noqa: E402
 from shared.machines import peer_url  # noqa: E402
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
@@ -55,6 +56,19 @@ drive_client = FeedClient(cfg_all["services"]["drive"]["drive_feed_socket"], def
 urls = {name: peer_url(name) for name in ("jobs", "navigate", "camera", "obstacle-geometry", "missions")
         if name in cfg_all["services"]}
 robot = robot_io.Robot(urls, nav_client, drive_client, robot_io.Boundary.load(ROOT / cfg["boundary_file"]))
+
+
+def _write_boundary_layer():
+    """The boundary as a map layer (viewer's Map page): keep-in and keep-out polygons."""
+    raw = json.loads((ROOT / cfg["boundary_file"]).read_text())
+    t = (ROOT / cfg["boundary_file"]).stat().st_mtime
+    feats = [{"t": t, "polygon": raw["keep_in"], "label": "keep in"}]
+    feats += [{"t": t, "polygon": p, "label": "keep out"} for p in raw.get("keep_out", [])]
+    Layer(DATA_DIR, "boundary", title="GR6-AI boundary", kind="features", color="#0d6efd",
+          timeless=True, order=60).write_current(feats)
+
+
+_write_boundary_layer()
 ledger = ledger_module.Ledger(DATA_DIR, cfg["prices_usd_per_mtok"])
 brain = agent_module.Agent(cfg, robot, ledger, DATA_DIR, ROBOT_MD, SITE_MD)
 

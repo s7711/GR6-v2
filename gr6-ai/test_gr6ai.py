@@ -158,6 +158,23 @@ class IncidentTest(unittest.TestCase):
         self.assertIn("thinking", kinds)
         self.assertEqual(kinds[-1], "finish")
 
+    def test_incidents_go_on_the_map_layer_but_tests_dont(self):
+        self._run([([block("tool_use", id="f", name="finish", input={"outcome": "gave_up", "report": "box"})], "tool_use")],
+                  job=self.robot.job)
+        time.sleep(1.05)                                 # incident ids are to the second
+        self._run([([block("tool_use", id="g", name="finish", input={"outcome": "nothing_to_do", "report": "lawn"})], "tool_use")],
+                  test_note="look")
+        time.sleep(0.1)
+        lines = [json.loads(x) for f in (self.dir / "layers" / "incidents").glob("*.jsonl") for x in f.read_text().splitlines()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["outcome"], lines[0]["lat"], lines[0]["lon"]), ("gave_up", LAT0, LON0))
+        # a fresh Agent with no layer files rebuilds them from the saved incidents
+        for f in (self.dir / "layers" / "incidents").glob("*.jsonl"):
+            f.unlink()
+        agent_module.Agent(self.agent.cfg, self.robot, self.ledger, self.dir, self.dir / "ROBOT.md", self.dir / "site.md")
+        again = [json.loads(x) for f in (self.dir / "layers" / "incidents").glob("*.jsonl") for x in f.read_text().splitlines()]
+        self.assertEqual([x["id"] for x in again], [lines[0]["id"]])
+
     def test_action_limit(self):
         s = self._run([([block("tool_use", id=str(i), name="back_up", input={"distance_m": 0.1})], "tool_use") for i in range(3)]
                       + [([block("tool_use", id="f", name="finish", input={"outcome": "gave_up", "report": "stuck"})], "tool_use")],

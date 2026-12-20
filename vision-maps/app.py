@@ -11,6 +11,7 @@ first colour pass is CPU-heavy - not for the live pose service. See
 vision-maps/vision-maps-prd.md.
 """
 import json
+import logging
 import os
 
 # Before numpy loads: OpenBLAS would otherwise start a thread per core for the live
@@ -443,6 +444,18 @@ def api_live_frame():
     return Response(jpg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+def _draw_missing_map_layers():
+    """Background images for viewer's Map page (map_layer.py), for maps that
+    don't have one yet - its own low-priority thread, never in a request."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+        import map_layer
+        map_layer.render_missing()
+    except Exception:  # noqa: BLE001
+        logging.exception("[vision-maps] Drawing map layers failed")
+
+
 if __name__ == "__main__":
     cfg = load_config()["services"]["vision-maps"]
+    threading.Thread(target=_draw_missing_map_layers, daemon=True).start()
     app.run(host=cfg["host"], port=cfg["port"], threaded=True)

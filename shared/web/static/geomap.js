@@ -15,6 +15,8 @@
 //     Viewer page - hit is {layer, point} for whatever's nearest the
 //     mouse, or null; point is the exact object passed into setLayer,
 //     so it carries whatever extra fields the caller's points had
+//   Map-layer styles (2026-12-20, viewer's Map page): style.image,
+//     style.polygons, style.lines and style.cells - see draw() below.
 //
 // Pan/zoom (added 2026-09-13): drag the canvas (mouse or touch, via
 // Pointer Events) to pan, scroll/pinch-free mouse wheel to zoom in
@@ -273,6 +275,65 @@ function createGeoMap(canvasEl, wrapperEl, zoomButtonsSelector) {
       const pts = offsetLayers[name];
       const color = style.color || "#6c757d";
       ctx.globalAlpha = style.opacity ?? 1;
+      // --- Map-layer styles (added 2026-12-20 for viewer's Map page, see
+      // viewer-prd.md "Map layers"). Each is drawn from its own style
+      // field, not from `points`, which a caller can keep for auto-zoom
+      // and hover (or leave empty). ---
+      // style.image = {img, north, south, east, west}: a picture placed by
+      // its lat/lon bounds, so it zooms and pans with everything else.
+      if (style.image && style.image.img && style.image.img.complete && style.image.img.naturalWidth) {
+        const im = style.image;
+        const nw = toCanvas(offsetMetres(im.north, im.west, ref));
+        const se = toCanvas(offsetMetres(im.south, im.east, ref));
+        ctx.imageSmoothingEnabled = false; // keep map cells crisp when zoomed in
+        ctx.drawImage(im.img, nw.x, nw.y, se.x - nw.x, se.y - nw.y);
+        ctx.imageSmoothingEnabled = true;
+      }
+      // style.polygons = [[{lat, lon}, ...], ...]: closed outlines, filled
+      // with style.fill (if given) and stroked with color.
+      if (style.polygons) {
+        for (const ring of style.polygons) {
+          if (ring.length < 2) continue;
+          ctx.beginPath();
+          ring.forEach((p, i) => {
+            const c = toCanvas(offsetMetres(p.lat, p.lon, ref));
+            if (i === 0) ctx.moveTo(c.x, c.y); else ctx.lineTo(c.x, c.y);
+          });
+          ctx.closePath();
+          if (style.fill) { ctx.fillStyle = style.fill; ctx.fill(); }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = style.lineWidth || 2;
+          ctx.stroke();
+        }
+      }
+      // style.lines = [[{lat, lon, ...}, ...], ...]: separate polylines in
+      // one layer (e.g. one per recording), each coloured by
+      // style.lineColorFn(line, i) if given.
+      if (style.lines) {
+        ctx.lineWidth = style.lineWidth || 2;
+        ctx.lineJoin = "round";
+        style.lines.forEach((line, li) => {
+          if (line.length < 2) return;
+          ctx.strokeStyle = style.lineColorFn ? style.lineColorFn(line, li) : color;
+          ctx.beginPath();
+          line.forEach((p, i) => {
+            const c = toCanvas(offsetMetres(p.lat, p.lon, ref));
+            if (i === 0) ctx.moveTo(c.x, c.y); else ctx.lineTo(c.x, c.y);
+          });
+          ctx.stroke();
+        });
+      }
+      // style.cells = {size_m, items: [{lat, lon, ...}]}: squares of
+      // size_m centred on each item, filled by style.colorFn(item, i).
+      if (style.cells) {
+        const sidePx = Math.max(1, style.cells.size_m / metresPerPx);
+        style.cells.items.forEach((p, i) => {
+          const c = toCanvas(offsetMetres(p.lat, p.lon, ref));
+          if (c.x < -sidePx || c.y < -sidePx || c.x > canvasEl.width + sidePx || c.y > canvasEl.height + sidePx) return;
+          ctx.fillStyle = style.colorFn ? style.colorFn(p, i) : color;
+          ctx.fillRect(c.x - sidePx / 2, c.y - sidePx / 2, sidePx, sidePx);
+        });
+      }
       if (style.line !== false && pts.length > 1) {
         ctx.strokeStyle = color;
         ctx.lineWidth = style.lineWidth || 2;

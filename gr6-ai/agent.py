@@ -11,6 +11,7 @@ incidents per job, daily spend, and a key that's been refused.
 import base64
 import datetime
 import json
+import re
 import logging
 import threading
 import time
@@ -20,6 +21,10 @@ from pathlib import Path
 import anthropic
 
 import robot_io
+
+import sys  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from shared.layers import Layer  # noqa: E402 - map layers, see viewer/viewer-prd.md
 
 POLL_S = 1.0
 JOB_WINDOW_S = 7200          # max_incidents_per_job counts incidents within this
@@ -78,6 +83,10 @@ class Agent:
         self.events = []              # its events
         self.key = {"ok": None, "checked": None, "detail": "not checked yet"}
         self._client = None
+        # Map layer: one point per real incident where it started, recovered or not (viewer's Map page)
+        self.layer = Layer(data_dir, "incidents", title="GR6-AI incidents", kind="features", color="#dc3545", order=50)
+        if not any(self.layer.dir.glob("*.jsonl")):
+            self.backfill_layer()
         self._recent = []             # (time, job name) of recent incidents
         self.poll_error = None
 
@@ -225,6 +234,10 @@ class Agent:
 
     def _run(self, iid, job, test_note):
         (self.dir / iid).mkdir(parents=True, exist_ok=True)
+        pose = self.robot.pose()
+        if pose and pose.get("lat") is not None:
+            with self.lock:
+                self.incident.update(lat=pose["lat"], lon=pose["lon"])
         self._job_name = (job or {}).get("job_name")
         self._failed_index = ((job or {}).get("resume_point") or {}).get("step_index")
         self._path_ne = None
@@ -244,6 +257,9 @@ class Agent:
                 summary = dict(self.incident)
                 self.incident = None
             (self.dir / iid / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
+            feat = _layer_feature(summary)
+            if feat:
+                self.layer.append(feat)
 
     def _finish(self, outcome, report):
         with self.lock:
@@ -383,9 +399,42 @@ class Agent:
                 out.append(json.loads(f.read_text()))
         return out
 
+    def backfill_layer(self):
+        """The incidents layer from the saved incidents (once, when the layer
+        is new). Incidents from before 2026-12-20 evening have no lat/lon in
+        their summary: the first position any tool result gave is used."""
+        days = {}
+        for d in sorted(self.dir.iterdir()):
+            f = d / "summary.json"
+            if not f.exists():
+                continue
+            summary = json.loads(f.read_text())
+            if "lat" not in summary:
+                for ev in self.incident_events(d.name):
+                    m = re.search(r"'lat': ([-0-9.]+), 'lon': ([-0-9.]+)", ev.get("text") or "")
+                    if m:
+                        summary.update(lat=float(m.group(1)), lon=float(m.group(2)))
+                        break
+            feat = _layer_feature(summary)
+            if feat:
+                days.setdefault(time.strftime("%y%m%d", time.localtime(feat["t"])), []).append(feat)
+        for day, feats in days.items():
+            self.layer.write_day(day, feats)
+
     def incident_events(self, iid):
         f = self.dir / iid / "events.jsonl"
         return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def _layer_feature(summary):
+    """The incidents layer's point for a finished incident (None for tests,
+    or without a position)."""
+    if summary.get("test") or summary.get("lat") is None or not summary.get("outcome"):
+        return None
+    t = datetime.datetime.fromisoformat(summary["started"]).timestamp()
+    return {"t": t, "lat": summary["lat"], "lon": summary["lon"], "outcome": summary["outcome"],
+            "id": summary["id"], "job": summary.get("job"), "reason": summary.get("reason"),
+            "report": (summary.get("report") or "")[:600], "usd": summary.get("usd")}
 
 
 def _now():

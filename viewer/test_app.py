@@ -118,5 +118,72 @@ class ScaleFactorMapPseudoFileTestCase(unittest.TestCase):
         self.assertEqual(resp.status_code, 502)
 
 
+class MapLayersTestCase(unittest.TestCase):
+    """Layers written with shared/layers.py into a throwaway tree, read back
+    through the viewer's API (see viewer-prd.md "Map layers")."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        app.REPO_ROOT = self.tmp
+        self.client = app.app.test_client()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _layer(self, service, name, **meta):
+        from shared.layers import Layer
+        return Layer(self.tmp / service / "data", name, **meta)
+
+    def test_layers_are_discovered_and_summarised(self):
+        self._layer("gr6-ai", "incidents", title="Incidents", kind="features").append({"t": 100.0, "lat": 52.0, "lon": -1.4})
+        self._layer("shared", "nope", kind="features")          # excluded dir
+        (self.tmp / "camera" / "data" / "layers" / "bad").mkdir(parents=True)   # no layer.json
+        data = self.client.get("/api/layers").get_json()
+        self.assertEqual([l["id"] for l in data], ["gr6-ai/incidents"])
+        self.assertEqual((data[0]["title"], data[0]["kind"], data[0]["files"]), ("Incidents", "features", 1))
+
+    def test_features_since_and_thinning(self):
+        lay = self._layer("recorder", "tracks", kind="features")
+        lay.append({"t": 100.0, "line": [[52.0, -1.4], [52.0000001, -1.4], [52.00001, -1.4]], "rec": "a"})
+        lay.append({"t": 200.0, "lat": 52.0, "lon": -1.4})
+        all_ = self.client.get("/api/layers/recorder/tracks").get_json()
+        self.assertEqual(len(all_), 2)
+        self.assertEqual(len(all_[0]["line"]), 2)                # the 1 cm step is dropped, ends kept
+        recent = self.client.get("/api/layers/recorder/tracks?since=150").get_json()
+        self.assertEqual([f["t"] for f in recent], [200.0])
+
+    def test_cells_merge_keeping_the_latest(self):
+        lay = self._layer("obstacle-geometry", "obstacles", kind="cells", cell_m=0.05)
+        lay.append({"t": 100.0, "points": [[52.0, -1.4, 0.1], [52.001, -1.4, 0.2]]})
+        lay.append({"t": 200.0, "points": [[52.0000001, -1.4, 0.3]]})   # same 5 cm cell, seen again
+        cells = self.client.get("/api/layers/obstacle-geometry/obstacles").get_json()
+        self.assertEqual(len(cells), 2)
+        newest = max(cells, key=lambda c: c["t"])
+        self.assertEqual((newest["t"], newest["v"]), (200.0, 0.3))
+        self.assertEqual(len(self.client.get("/api/layers/obstacle-geometry/obstacles?since=150").get_json()), 1)
+
+    def test_timeless_layers_ignore_since(self):
+        self._layer("gr6-ai", "boundary", kind="features", timeless=True).write_current(
+            [{"t": 1.0, "polygon": [[52.0, -1.4], [52.001, -1.4], [52.001, -1.401]]}])
+        self.assertEqual(len(self.client.get("/api/layers/gr6-ai/boundary?since=1e9").get_json()), 1)
+
+    def test_a_changed_file_is_prepared_again(self):
+        lay = self._layer("gr6-ai", "incidents", kind="features")
+        lay.append({"t": 100.0, "lat": 52.0, "lon": -1.4})
+        self.assertEqual(len(self.client.get("/api/layers/gr6-ai/incidents").get_json()), 1)
+        lay.append({"t": 101.0, "lat": 52.0, "lon": -1.4})
+        self.assertEqual(len(self.client.get("/api/layers/gr6-ai/incidents").get_json()), 2)
+
+    def test_image_and_unknown_layers(self):
+        lay = self._layer("vision-maps", "map-x", kind="image", image="map.png",
+                          bounds={"north": 1, "south": 0, "east": 1, "west": 0})
+        self.assertEqual(self.client.get("/api/layers/vision-maps/map-x/image").status_code, 404)  # not drawn yet
+        (lay.dir / "map.png").write_bytes(b"\x89PNG fake")
+        self.assertEqual(self.client.get("/api/layers/vision-maps/map-x/image").status_code, 200)
+        self.assertEqual(self.client.get("/api/layers/vision-maps/nope").status_code, 404)
+        self._layer("vision-maps", "evil", kind="image", image="../../../etc/passwd")
+        self.assertEqual(self.client.get("/api/layers/vision-maps/evil/image").status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,3 +160,82 @@ stuck with no feedback either way.
   Explicitly asked to be left for later.
 - Any kind of write access, editing, or deleting of another service's
   logs from this UI — viewer is read-only by design (see "Auto-discovery").
+
+## Map layers (2026-12-20)
+
+Ben, after the birdseye pictures of the pool area (a one-off render on
+nilsen: map structure, driven tracks, his boundary, the pots): "really
+useful (to me)... how might we create/view these, keep them up to date
+and have them show things dynamically?" A second page, **Map**, stacks
+layers that each service publishes about itself - the same independence
+as the logs: no registration, the viewer only reads.
+
+### Where layers live
+
+`<service>/data/layers/<layer>/` (git-ignored, like all `data/`):
+
+- `layer.json` - how to show it: `title`, `kind` (`image`, `features`
+  or `cells`), and optional `color`, `default_on`, `order` (higher draws
+  on top), `timeless` (ignore the age filter - boundaries, maps,
+  the scale-factor map), `cell_m` and `value` (`{"field", "min", "max"}`,
+  colour scale for cells), and for images `image` (file name) and
+  `bounds` (`{"north", "south", "east", "west"}`, degrees).
+- `*.jsonl` - the features, one JSON object per line. Growing layers
+  write one file per day (`yymmdd.jsonl`) so past days never change;
+  current-state layers rewrite a single `current.jsonl` atomically.
+
+Positions are lat/lon degrees, never a local frame: each machine's vision
+maps have their own origin, lat/lon means the same everywhere. A line is
+one of:
+
+- a point: `{"t", "lat", "lon", ...}`;
+- a line: `{"t", "line": [[lat, lon], ...], ...}`;
+- a polygon: `{"t", "polygon": [[lat, lon], ...], ...}`;
+- many points at once (cheap to write for cells): `{"t", "points":
+  [[lat, lon, value], ...]}`.
+
+`t` is unix seconds (when it happened / was last seen); anything else is
+carried through as properties (an incident's outcome and report, a
+recording's name).
+
+### Writers do the cheap part, the viewer the rest (Ben)
+
+Services are doing real-time work, some on hassel's slow SD card, so a
+writer only appends a line (or rewrites one small current file) - helper
+`shared/layers.py`. The one exception is map backgrounds: vision-maps
+renders each map once to a PNG (red: stands 8-60 cm up, orange: 0.6-3 m,
+grey: flat ground; as the birdseye pictures), since only it knows its map
+format.
+
+The viewer (low priority) discovers layers on every request, parses and
+thins them (lines decimated to 5 cm, cells merged onto their grid keeping
+the latest time and value), and caches each file's result keyed on its
+size and modified time - an unchanged file (any past day) is never
+prepared twice.
+
+### The page
+
+The map fills the screen; the layer list slides out from a button, with
+an on/off switch per layer, background maps as a pick-one, and an age
+filter (10 minutes, 1 hour, today, 7 days, all) for the time-stamped
+layers, newest drawn on top and older ones fading. **Refresh** re-reads
+whatever changed (cheap thanks to the cache). Drawing is shared
+`geomap.js` (zoom, pan, scale bar, robot marker), extended with three
+layer styles: a background image placed by its bounds, filled polygons,
+and square cells coloured by age or value.
+
+### First layers
+
+| Service | Layer | Kind | Written |
+|---|---|---|---|
+| vision-maps | `map-<map name>` | image | once per map (CLI, and at startup for maps without one) |
+| recorder | `tracks` | features (lines) | per recording, when its summary is written |
+| obstacle-geometry | `obstacles` | cells | every 10 s while seeing new obstacle cells |
+| gr6-ai | `boundary` | features (polygons) | at startup, from its boundary file |
+| gr6-ai | `incidents` | features (points) | per incident, recovered / gave up, with the report |
+| wheelspeed | `scale-factor` | cells | with each save of its map |
+
+Not yet: a WiFi map (network would have to log signal strength with
+position - it scans, but doesn't record where); clicking a feature for
+its details (incident report, recording); live layers between Refreshes
+(only the robot marker moves on its own).

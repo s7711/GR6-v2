@@ -23,6 +23,7 @@ from shared.config import load_config  # noqa: E402
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.geodesy import lla_to_ned, ned_to_lla  # noqa: E402
 from shared.rotating_jsonl_log import RotatingJsonlLog  # noqa: E402
+from shared.layers import Layer  # noqa: E402 - map layers, see viewer/viewer-prd.md
 from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "oxts-nav"))
@@ -309,6 +310,18 @@ def _save_scale_factor_map():
         json.dump(scale_factor_map.dump_state(), f)
     tmp_path.replace(SCALE_FACTOR_MAP_PATH)  # atomic — write-then-rename, so a crash never leaves a half-written file
     scale_factor_map.dirty = False
+    _write_scale_factor_layer()
+
+
+def _write_scale_factor_layer():
+    """The map as a layer for viewer's Map page: [lat, lon, mean scale, t] per cell."""
+    pts = []
+    for c in scale_factor_map.all_cells():
+        lat, lon, _alt = ned_to_lla(c["north"], c["east"], 0.0, MAP_ORIGIN_LAT, MAP_ORIGIN_LON, 0.0)
+        pts.append([round(lat, 8), round(lon, 8), round(c["mean"], 4), c["t"]])
+    Layer(DATA_DIR, "scale-factor", title="Wheel scale factor", kind="cells", timeless=True, default_on=False,
+          cell_m=scale_factor_map.cell_size_m, order=5,
+          value={"field": "scale", "min": 0.85, "max": 1.15}).write_current([{"t": time.time(), "points": pts}])
 
 
 def _load_scale_factor_map():
@@ -371,6 +384,7 @@ if __name__ == "__main__":
     nav_client.start()
     log.start()
     _load_scale_factor_map()
+    _write_scale_factor_layer()  # so the layer exists before the first save
     threading.Thread(target=_update_loop, daemon=True).start()
     threading.Thread(target=_log_loop, daemon=True).start()
     threading.Thread(target=_log_writer_loop, daemon=True).start()

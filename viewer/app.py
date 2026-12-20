@@ -18,6 +18,7 @@ from shared.config import load_config  # noqa: E402
 from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.logs import log_summaries, use_persistent_cache  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
+import layers  # noqa: E402 - map layers, see viewer-prd.md's "Map layers"
 
 PAGES_DIR = Path(__file__).resolve().parent / "templates" / "pages"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -114,6 +115,36 @@ def api_log_file(source, filename):
     if logs_dir is None or filename not in {p.name for p in logs_dir.glob("*.jsonl")}:
         abort(404)
     return send_from_directory(logs_dir, filename)
+
+
+@app.route("/api/layers")
+def api_layers():
+    """Every service's map layers (summaries only - see layers.py)."""
+    return jsonify([layers.summary(lid, d, meta) for lid, (d, meta) in layers.discover(REPO_ROOT).items()])
+
+
+def _layer_or_404(service, name):
+    found = layers.discover(REPO_ROOT).get(f"{service}/{name}")
+    if found is None:
+        abort(404)
+    return found
+
+
+@app.route("/api/layers/<service>/<name>")
+def api_layer(service, name):
+    """A layer's prepared features; ?since=<unix s> leaves out older ones."""
+    d, meta = _layer_or_404(service, name)
+    since = request.args.get("since", type=float)
+    return jsonify(layers.prepare(d, meta, since))
+
+
+@app.route("/api/layers/<service>/<name>/image")
+def api_layer_image(service, name):
+    d, meta = _layer_or_404(service, name)
+    path = layers.image_path(d, meta)
+    if path is None:
+        abort(404)
+    return send_from_directory(d, path.name, max_age=0)
 
 
 register_pages(app, PAGES_DIR, index_slug="home")

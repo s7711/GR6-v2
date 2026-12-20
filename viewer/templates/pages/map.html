@@ -1,0 +1,260 @@
+{# title: Map #}
+{% extends "base.html" %}
+{% block title %}GR6 — Map{% endblock %}
+
+{% block content %}
+<div id="map-wrapper" style="position: relative; width: 100%;">
+  <canvas id="map-canvas" style="display: block; width: 100%; height: 100%;"></canvas>
+  <div class="position-absolute top-0 start-0 m-2 d-flex gap-2">
+    <button class="btn btn-sm btn-light border shadow-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#layer-panel">&#9776; Layers</button>
+    <button id="refresh" class="btn btn-sm btn-light border shadow-sm" type="button">Refresh</button>
+    <button id="fit" class="btn btn-sm btn-light border shadow-sm" type="button">Fit</button>
+    <span id="status" class="small text-body-secondary align-self-center bg-light bg-opacity-75 px-1 rounded"></span>
+  </div>
+  <div id="legend" class="position-absolute bottom-0 end-0 m-2 small bg-light bg-opacity-75 rounded px-2 py-1"></div>
+</div>
+
+<div class="offcanvas offcanvas-start" tabindex="-1" id="layer-panel" data-bs-scroll="true" data-bs-backdrop="false" style="width: 320px;">
+  <div class="offcanvas-header py-2">
+    <h6 class="offcanvas-title">Layers</h6>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas"></button>
+  </div>
+  <div class="offcanvas-body pt-0">
+    <div class="mb-3">
+      <div class="text-body-secondary small mb-1">Show things from</div>
+      <select id="age" class="form-select form-select-sm">
+        <option value="600">the last 10 minutes</option>
+        <option value="3600">the last hour</option>
+        <option value="today" selected>today</option>
+        <option value="604800">the last 7 days</option>
+        <option value="all">all time</option>
+      </select>
+      <div class="form-check mt-1">
+        <input class="form-check-input" type="checkbox" id="fade" checked>
+        <label class="form-check-label small" for="fade">fade older things</label>
+      </div>
+    </div>
+    <div class="text-body-secondary small mb-1">Background map</div>
+    <div id="image-list" class="mb-3"></div>
+    <div class="text-body-secondary small mb-1">Layers</div>
+    <div id="layer-list"></div>
+    <p class="small text-body-secondary mt-3">Each service publishes its own layers in
+      <code>data/layers/</code> - see viewer-prd.md, "Map layers".</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/geomap.js"></script>
+<script>
+// Viewer's Map page - see viewer-prd.md "Map layers". Layer list and
+// data from /api/layers; drawing by geomap.js's map-layer styles.
+const map = createGeoMap(document.getElementById("map-canvas"), document.getElementById("map-wrapper"), null);
+const statusEl = document.getElementById("status");
+let layerList = [];            // summaries from /api/layers
+const enabled = {};            // id -> bool (images: the chosen one)
+let chosenImage = null;        // id of the background map, or null
+const data = {};               // id -> prepared features
+const images = {};             // id -> {img, modified}
+let fitted = false;
+
+const PALETTE = ["#0d6efd", "#d63384", "#198754", "#6f42c1", "#fd7e14", "#20c997", "#6c757d"];
+
+function sinceValue() {
+  const v = document.getElementById("age").value;
+  if (v === "all") return null;
+  if (v === "today") { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; }
+  return Date.now() / 1000 - parseFloat(v);
+}
+
+function hexToRgb(hex) {
+  const h = hex.replace("#", "");
+  return [0, 2, 4].map((i) => parseInt(h.substr(i, 2), 16));
+}
+
+// Opacity by age within the chosen window: newest 1, oldest 0.25.
+// The window is set once per render (fadeStart/fadeOn), not per feature.
+let fadeStart = 0, fadeOn = true;
+function ageAlpha(t) {
+  if (!fadeOn || !t) return 1;
+  const span = Math.max(60, Date.now() / 1000 - fadeStart);
+  return 0.25 + 0.75 * Math.max(0, Math.min(1, (t - fadeStart) / span));
+}
+
+function rgba(color, a) {
+  const [r, g, b] = hexToRgb(color);
+  return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+}
+
+// Value colour scale (cells with a "value" in layer.json): blue - white - red.
+function valueColor(v, scale) {
+  if (v === null || v === undefined) return "rgba(108,117,125,0.6)";
+  const x = Math.max(0, Math.min(1, (v - scale.min) / (scale.max - scale.min)));
+  const lo = [33, 102, 172], mid = [247, 247, 247], hi = [178, 24, 43];
+  const [a, b, k] = x < 0.5 ? [lo, mid, x * 2] : [mid, hi, (x - 0.5) * 2];
+  const c = a.map((ai, i) => Math.round(ai + (b[i] - ai) * k));
+  return `rgba(${c[0]},${c[1]},${c[2]},0.85)`;
+}
+
+function buildPanel() {
+  const imgList = document.getElementById("image-list");
+  const list = document.getElementById("layer-list");
+  imgList.innerHTML = "";
+  list.innerHTML = "";
+  const imgs = layerList.filter((l) => l.kind === "image");
+  const radio = (id, label, checked) => {
+    const div = document.createElement("div");
+    div.className = "form-check";
+    div.innerHTML = `<input class="form-check-input" type="radio" name="bg" id="bg-${id}" ${checked ? "checked" : ""}>
+      <label class="form-check-label small" for="bg-${id}"></label>`;
+    div.querySelector("label").textContent = label;
+    div.querySelector("input").addEventListener("change", () => { chosenImage = id; loadAndDraw(); });
+    imgList.appendChild(div);
+  };
+  radio("", "none", chosenImage === null);
+  imgs.forEach((l) => radio(l.id, l.title, chosenImage === l.id));
+  layerList.filter((l) => l.kind !== "image").forEach((l, i) => {
+    if (enabled[l.id] === undefined) enabled[l.id] = l.default_on !== false;
+    const div = document.createElement("div");
+    div.className = "form-check";
+    div.innerHTML = `<input class="form-check-input" type="checkbox" id="ly-${i}" ${enabled[l.id] ? "checked" : ""}>
+      <label class="form-check-label small" for="ly-${i}"></label>`;
+    div.querySelector("label").textContent = `${l.title}` + (l.timeless ? "" : "");
+    const sw = document.createElement("span");
+    sw.style.cssText = `display:inline-block;width:10px;height:10px;margin-left:6px;background:${l.color || PALETTE[i % PALETTE.length]}`;
+    div.querySelector("label").appendChild(sw);
+    div.querySelector("input").addEventListener("change", (e) => { enabled[l.id] = e.target.checked; loadAndDraw(); });
+    list.appendChild(div);
+  });
+}
+
+async function loadList() {
+  layerList = await (await fetch("/api/layers")).json();
+  layerList.forEach((l, i) => { if (!l.color) l.color = PALETTE[i % PALETTE.length]; });
+  if (chosenImage === null && !buildPanel.done) {
+    // default background: the newest map image
+    const imgs = layerList.filter((l) => l.kind === "image").sort((a, b) => (b.modified || 0) - (a.modified || 0));
+    if (imgs.length) chosenImage = imgs[0].id;
+    buildPanel.done = true;
+  }
+  buildPanel();
+}
+
+async function loadAndDraw() {
+  statusEl.textContent = "loading…";
+  const since = sinceValue();
+  const wanted = layerList.filter((l) => (l.kind === "image" ? l.id === chosenImage : enabled[l.id]));
+  await Promise.all(wanted.map(async (l) => {
+    if (l.kind === "image") {
+      const have = images[l.id];
+      if (!have || have.modified !== l.modified) {
+        const img = new Image();
+        img.onload = () => map.draw();
+        img.src = `/api/layers/${l.id}/image?m=${l.modified}`;
+        images[l.id] = { img, modified: l.modified };
+      }
+      return;
+    }
+    const q = since === null ? "" : `?since=${since}`;
+    data[l.id] = await (await fetch(`/api/layers/${l.id}${q}`)).json();
+  }));
+  render(since);
+  const n = wanted.filter((l) => l.kind !== "image").reduce((s, l) => s + (data[l.id] || []).length, 0);
+  statusEl.textContent = `${n} things, ${new Date().toLocaleTimeString()}`;
+}
+
+function render(since) {
+  fadeOn = document.getElementById("fade").checked;
+  fadeStart = since;
+  if (fadeStart === null) {     // all time: from the oldest thing showing
+    fadeStart = Date.now() / 1000 - 86400;
+    for (const l of layerList) if (enabled[l.id] && !l.timeless) for (const f of data[l.id] || []) if (f.t && f.t < fadeStart) fadeStart = f.t;
+  }
+  // geomap.js has no removeLayer - an unused name is set to an empty layer
+  for (const l of layerList) map.setLayer(l.id, [], { background: true });
+  const legend = [];
+  const order = [...layerList].sort((a, b) => (a.kind === "image" ? -1 : 0) - (b.kind === "image" ? -1 : 0) || (a.order || 0) - (b.order || 0));
+  order.forEach((l, z) => {
+    const base = { background: true, zIndex: (l.kind === "image" ? -1000 : 0) + (l.order || 0) * 10 + z * 0.01, line: false, color: l.color };
+    if (l.kind === "image") {
+      if (l.id !== chosenImage || !images[l.id] || !l.bounds) return;
+      const b = l.bounds;
+      map.setLayer(l.id, [{ lat: b.north, lon: b.west }, { lat: b.south, lon: b.east }],
+        { ...base, image: { img: images[l.id].img, ...b } });
+      return;
+    }
+    if (!enabled[l.id]) return;
+    const feats = data[l.id] || [];
+    legend.push(`<span style="display:inline-block;width:10px;height:10px;background:${l.color}"></span> ${escapeHtml(l.title)}`);
+    if (l.kind === "cells") {
+      const scale = l.value;
+      const items = feats.map((f) => ({ lat: f.lat, lon: f.lon, t: f.t, v: f.v }));
+      map.setLayer(l.id, [], { ...base, cells: { size_m: l.cell_m || 0.1, items },
+        colorFn: (p) => (scale ? valueColor(p.v, scale) : rgba(l.color, 0.85 * ageAlpha(p.t))) });
+      if (scale) legend.push(`<span class="text-body-secondary">${escapeHtml(scale.field)} ${scale.min} (blue) - ${scale.max} (red)</span>`);
+      return;
+    }
+    const lines = [], polys = [], points = [];
+    for (const f of feats) {
+      if (f.line) lines.push(Object.assign(f.line.map(([lat, lon]) => ({ lat, lon })), { t: f.t }));
+      else if (f.polygon) polys.push(f.polygon.map(([lat, lon]) => ({ lat, lon })));
+      else if (f.lat !== undefined) points.push(f);
+    }
+    map.setLayer(l.id, points, {
+      ...base, lines, polygons: polys, fill: polys.length ? rgba(l.color, 0.08) : undefined,
+      lineWidth: lines.length ? 3 : 2, lineColorFn: (line) => rgba(l.color, 0.8 * ageAlpha(line.t)),
+      dots: points.length > 0, dotRadius: 6,
+      colorFn: (p) => (p.outcome === "gave_up" ? "#dc3545" : p.outcome === "recovered" ? "#198754" : rgba(l.color, ageAlpha(p.t))),
+      labels: points.length > 0 && points.length < 50, labelFn: (p) => p.label || p.outcome || "",
+    });
+  });
+  document.getElementById("legend").innerHTML = legend.join("<br>");
+  if (!fitted) fit();
+  map.draw();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Frame everything that's showing (or the background map alone).
+function fit() {
+  const pts = [];
+  for (const l of layerList) {
+    if (l.kind === "image") { if (l.id === chosenImage && l.bounds) pts.push([l.bounds.north, l.bounds.west], [l.bounds.south, l.bounds.east]); continue; }
+    if (!enabled[l.id]) continue;
+    for (const f of data[l.id] || []) {
+      if (f.line) f.line.forEach((p) => pts.push(p));
+      else if (f.polygon) f.polygon.forEach((p) => pts.push(p));
+      else if (f.lat !== undefined) pts.push([f.lat, f.lon]);
+    }
+  }
+  if (!pts.length) return;
+  const lats = pts.map((p) => p[0]), lons = pts.map((p) => p[1]);
+  const lat = (Math.min(...lats) + Math.max(...lats)) / 2, lon = (Math.min(...lons) + Math.max(...lons)) / 2;
+  const h = (Math.max(...lats) - Math.min(...lats)) * 111320;
+  const w = (Math.max(...lons) - Math.min(...lons)) * 111320 * Math.cos((lat * Math.PI) / 180);
+  map.setZoom(Math.max(5, Math.max(h, w) * 1.1));
+  map.setCenter(lat, lon);
+  fitted = true;
+}
+
+document.getElementById("refresh").addEventListener("click", async () => { await loadList(); await loadAndDraw(); });
+document.getElementById("fit").addEventListener("click", () => { fitted = false; fit(); map.draw(); });
+document.getElementById("age").addEventListener("change", loadAndDraw);
+document.getElementById("fade").addEventListener("change", () => render(sinceValue()));
+
+// The robot, live (the one thing that moves between Refreshes).
+connectWsUrl("{{ oxtsnav_ws_url }}", (msg) => {
+  const nav = msg.nav || {};
+  if (nav.Lat === undefined || nav.Lon === undefined) return;
+  map.setCurrent((nav.Lat * 180) / Math.PI, (nav.Lon * 180) / Math.PI);
+  const now = Date.now();
+  if (now - lastLiveDraw > 500) { lastLiveDraw = now; map.draw(); }   // at most 2 redraws a second
+});
+let lastLiveDraw = 0;
+
+map.resize();
+loadList().then(loadAndDraw);
+</script>
+{% endblock %}

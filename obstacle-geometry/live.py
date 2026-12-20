@@ -34,6 +34,7 @@ from shared.frame_remote import RemoteFrameReader  # noqa: E402
 from shared.machines import peer_url, runs_here  # noqa: E402
 from shared.nav_buffer import NavBuffer  # noqa: E402
 from shared.rotating_jsonl_log import RotatingJsonlLog  # noqa: E402
+from shared.layers import Layer  # noqa: E402 - map layers, see viewer/viewer-prd.md
 
 W, H = 640, 480
 R_EARTH = 6378137.0
@@ -53,6 +54,7 @@ NAV_WAIT_S = 0.5
 LINKS = MF.MAX_LINKS        # multi-frame triangulation over this many pairs; 0 = each pair alone
 CV_THREADS = 2              # leaves cores for vision and the rest
 LOG_DIR = HERE / "data" / "logs"
+LAYER_EVERY_S = 10.0          # obstacles map layer: append cells seen since the last write, at most this often
 RATE_WINDOW_S = 10.0
 
 
@@ -139,6 +141,10 @@ class LiveObstacles:
         self._last_view = None                 # (gray B, px, heights, voting mask)
         self._log = RotatingJsonlLog(LOG_DIR, 3600, 14)
         self._started = False
+        self._layer = Layer(HERE / "data", "obstacles", title="Obstacles seen", kind="cells", color="#dc3545",
+                            cell_m=G.CELL_M, order=40)
+        self._layer_at = 0.0                   # time.time() of the last layer write
+        self._layer_t = None                   # newest cell update time (frame clock) already written
         cv2.setNumThreads(CV_THREADS)
 
     # --- control ---
@@ -326,11 +332,34 @@ class LiveObstacles:
                 rec["obs_pts"], rec["free_pts"] = self.grid.update(P["X"], h, P["sigma_z"], P["range_m"], t,
                                                                    ground_only=(how == "robot"))
             cells = self.grid.snapshot()
+            new = self._new_obstacle_cells() if time.time() - self._layer_at >= LAYER_EVERY_S else None
+        if new:
+            self._layer.append({"t": time.time(), "points": new})
         rec["cells_obs"] = sum(1 for c in cells if c[2])
         rec["ahead_m"] = nearest_ahead(cells, p_imu, nav["Heading"])
         if not P["good"]:
             rec["reason"] = "pair refused"
         return self._finish(rec, t0)
+
+    def _new_obstacle_cells(self):
+        """[[lat, lon, height], ...] (degrees, m) of obstacle cells updated
+        since the last layer write - under self._lock. Lat/lon from the grid's
+        flat frame around self.poses.origin (radians)."""
+        self._layer_at = time.time()
+        if self.poses.origin is None:
+            return None
+        lat0, lon0 = self.poses.origin
+        newest = self._layer_t
+        out = []
+        for (i, j), (L, hmax, t) in self.grid.cells.items():
+            if L < G.L_SHOW_OBS or (self._layer_t is not None and t <= self._layer_t):
+                continue
+            lat = lat0 + (i + 0.5) * G.CELL_M / R_EARTH
+            lon = lon0 + (j + 0.5) * G.CELL_M / (R_EARTH * math.cos(lat0))
+            out.append([round(math.degrees(lat), 8), round(math.degrees(lon), 8), round(hmax, 2)])
+            newest = t if newest is None else max(newest, t)
+        self._layer_t = newest
+        return out
 
     def _finish(self, rec, t0):
         rec["ms"] = round(1000 * (time.perf_counter() - t0))

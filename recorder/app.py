@@ -32,6 +32,7 @@ from shared.frame_ipc import FrameReader  # noqa: E402
 from shared.nav_buffer import NavBuffer  # noqa: E402
 from shared.queued_writer import QueuedWriter  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
+import track_layer  # noqa: E402 - driven tracks for viewer's Map page
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "camera"))  # appended: camera has its own app.py
 import calibrations  # noqa: E402
@@ -55,6 +56,7 @@ aruco_cfg = cfg["services"]["aruco"]
 
 DATA_DIR = REPO_ROOT / service_cfg["data_dir"]
 RECORDINGS_DIR = DATA_DIR / "recordings"
+tracks = track_layer.layer(DATA_DIR)
 RAW_NCOM_DIR = REPO_ROOT / "oxts-nav" / "data" / "raw-logs"
 CAMERA_CAL_DIR = REPO_ROOT / "camera" / "data"
 CAMERA_ACTIVE_CAL = REPO_ROOT / "shared" / "camera-cal.yaml"
@@ -453,6 +455,9 @@ def _write_summary(name):
     meta = recording.read_meta(folder)
     meta["summary"] = summary
     recording.write_meta(folder, meta)
+    feat = track_layer.track_feature(folder, meta)       # the driven track, for viewer's Map page
+    if feat:
+        tracks.append(feat)
 
 
 def _ncom_loop():
