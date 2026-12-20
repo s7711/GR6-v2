@@ -175,6 +175,7 @@ services:
     obstacle_stop: false            # off by default (false cells would stop the robot needlessly); POST /control/obstacle-stop {"enabled": true} switches it until navigate restarts
     obstacle_stop_m: 0.5            # nearest obstacle cell within 0.25 m of the centre line, this close ahead of the IMU: abort
     obstacle_stop_max_age_s: 1.0    # ignore obstacle-geometry reports older than this (it has stopped) - no stop, not an abort
+    obstacle_side_margin_m: 0.15    # obstacle stop's corridor: half the robot's width + this either side of the centre line (box hit at 0.25 m total, 2026-12-20)
     obstacle_turn_margin_m: 0.20    # same switch: abort a turn on the spot that would sweep the robot's outline this close to an obstacle cell (turns wander - Ben)
     robot_width_m: 0.467            # the robot's outline for the turn check (Ben, 2026-12-20)...
     robot_rear_m: 0.31              # ...back, behind the axle centre

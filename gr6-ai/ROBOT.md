@@ -56,6 +56,16 @@ About the obstacle detector:
 - It makes some false red cells (gravel edges, shadows). One or two isolated
   red cells are often nothing; a solid cluster is usually real. Check the
   camera frame.
+- The camera only sees ahead, and not the ground within about 0.4 m of the
+  front. Something beside the robot, or right in front of it after a stop,
+  is NOT in the camera frame - it shows only as red cells on the map. Red
+  cells beside or just ahead of the robot that the camera can't show are
+  most likely the thing it stopped for, not a false detection. (2026-12-20:
+  the robot drove into a box beside its path, then the camera showed only
+  gravel.)
+- The detector can place things up to about 0.1 m sideways from where they
+  really are, so keep the robot's edge 0.2 m or more from red cells when
+  driving past them.
 
 ## Your tools
 
@@ -87,10 +97,13 @@ run_path (follow a recorded path). A run_path only starts if the robot is
 within about 1 m of the path and facing within 60 degrees of its direction.
 
 So resume from the turn_to_heading step just before the failed run_path,
-and only once the robot is near that path. If you had to drive round
-something, the run_path will drive back into it: either skip ahead to a
-later step that starts beyond the obstacle (resume from that step's
-turn_to_heading), or give up if the job needs that spot.
+and only once the robot is near that path. A run_path joins its path at
+the first segment (from the path's start) that the robot is within 1 m of
+and facing along, not necessarily at the path's start. So if you drive
+round an obstacle, rejoin the path beyond it: drive_to a point on the
+path at least 1 m past the obstacle, turn_to the path's direction there,
+then resume the same run_path step (or the step itself if there is no
+turn step before it). Check with look that the obstacle is behind you.
 
 ## Abort reasons and what usually works
 

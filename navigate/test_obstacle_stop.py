@@ -49,5 +49,32 @@ class TurnReasonTest(unittest.TestCase):
         self.assertIsNone(o.turn_reason(0, 180, 102.0))
 
 
+class CorridorTest(unittest.TestCase):
+    """The 2026-12-20 box: heading west, cells 0.31-0.36 m to the left,
+    level with the front - outside obstacle-geometry's 0.25 m corridor."""
+    BOX = [[-0.33, -0.40], [-0.36, -0.30]]   # north, east from the IMU
+
+    def test_box_beside_the_line_stops_with_the_side_margin(self):
+        o = ObstacleStop(True, 0.5, 1.0, GR6, 0.2, side_margin_m=0.15)
+        o.report(None, 0.1, 100.0, self.BOX)
+        self.assertIn("obstacle 0.30 m ahead", o.reason(100.1, 270))
+
+    def test_no_margin_is_the_robot_width_only(self):
+        o = ObstacleStop(True, 0.5, 1.0, GR6, 0.2, side_margin_m=0.0)
+        o.report(None, 0.1, 100.0, self.BOX)
+        self.assertIsNone(o.reason(100.1, 270))
+
+    def test_cells_behind_or_wide_dont_count(self):
+        o = ObstacleStop(True, 0.5, 1.0, GR6, 0.2, side_margin_m=0.15)
+        o.report(None, 0.1, 100.0, [[0.0, 0.3], [-0.5, -0.3]])   # behind (east); 0.5 m left
+        self.assertIsNone(o.reason(100.1, 270))
+
+    def test_geometrys_own_reading_still_counts(self):
+        o = ObstacleStop(True, 0.5, 1.0, GR6, 0.2)
+        o.report(0.45, 0.1, 100.0, [])
+        self.assertIn("0.45", o.reason(100.1, 270))
+        self.assertIn("0.45", o.reason(100.1))                 # no heading: as before
+
+
 if __name__ == "__main__":
     unittest.main()

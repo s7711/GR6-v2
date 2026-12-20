@@ -17,9 +17,15 @@ What counts:
 - path runs only - not turn_to_heading steps or a path's own stop-and-
   turn corners (turning in place doesn't drive into anything, and
   "ahead" sweeps across everything around the robot as it turns);
-- obstacle-geometry's nearest obstacle cell within 0.25 m of the robot's
-  centre line, straight ahead along its heading (live.nearest_ahead), from
-  the IMU;
+- the nearest obstacle cell ahead of the IMU, straight along the robot's
+  heading, within half the robot's width + `obstacle_side_margin_m` of its
+  centre line - from obstacle-geometry's "near" cells (within 1.2 m), and
+  its own 0.25 m corridor (live.nearest_ahead) beyond that. First live
+  test with GR6-AI (2026-12-20): the robot drove into a box whose cells
+  were 0.31-0.36 m off the centre line - the old 0.25 m corridor was
+  only 2 cm wider than the robot, and the detector's sideways error plus
+  path wander is ~10 cm, so the margin is 0.15 m (Ben: "a bigger
+  clearance is needed");
 - only a report younger than `obstacle_stop_max_age_s`. Older (or none:
   obstacle-geometry stopped) is ignored, not a stop - this is an extra,
   not something a run depends on. The page shows it as stale.
@@ -67,12 +73,15 @@ def sweep_clearance(cells_ne, imu_heading_deg, turn_deg, footprint):
 
 
 class ObstacleStop:
-    def __init__(self, enabled: bool, stop_m: float, max_age_s: float, footprint: dict = None, turn_margin_m: float = 0.2):
+    def __init__(self, enabled: bool, stop_m: float, max_age_s: float, footprint: dict = None, turn_margin_m: float = 0.2,
+                 side_margin_m: float = 0.15):
         self.enabled = bool(enabled)
         self.stop_m = stop_m
         self.max_age_s = max_age_s
         self.footprint = footprint
         self.turn_margin_m = turn_margin_m
+        self.side_margin_m = side_margin_m
+        self.last_ahead_m = None  # what the last reason() went on, for the log
         self._ahead_m = None
         self._near = []
         self._age_s = None        # obstacle-geometry's own age for the report
@@ -92,11 +101,28 @@ class ObstacleStop:
         age = self._age_s + (now - self._received_at)
         return age <= self.max_age_s, self._ahead_m
 
-    def reason(self, now: float):
+    def corridor_ahead_m(self, heading_deg: float):
+        """Nearest near cell ahead of the IMU within half the robot's width
+        + side_margin_m of its centre line (m), or None."""
+        if self.footprint is None or not self._near:
+            return None
+        h = math.radians(heading_deg)
+        c = np.asarray(self._near, float)
+        fwd = c[:, 0] * math.cos(h) + c[:, 1] * math.sin(h)
+        right = -c[:, 0] * math.sin(h) + c[:, 1] * math.cos(h)
+        ok = (fwd > 0) & (np.abs(right) <= self.footprint["half_width"] + self.side_margin_m)
+        return float(fwd[ok].min()) if ok.any() else None
+
+    def reason(self, now: float, heading_deg: float = None):
         """The abort reason if a path run should stop now, else None."""
         if not self.enabled:
             return None
         fresh, ahead = self.fresh_ahead_m(now)
+        if fresh and heading_deg is not None:
+            wide = self.corridor_ahead_m(heading_deg)
+            if wide is not None and (ahead is None or wide < ahead):
+                ahead = wide
+        self.last_ahead_m = ahead
         if fresh and ahead is not None and ahead <= self.stop_m:
             return f"obstacle {ahead:.2f} m ahead (obstacle_stop_m {self.stop_m:.2f})"
         return None
@@ -120,4 +146,5 @@ class ObstacleStop:
         now = time.monotonic() if now is None else now
         fresh, ahead = self.fresh_ahead_m(now)
         return {"enabled": self.enabled, "stop_m": self.stop_m, "turn_margin_m": self.turn_margin_m,
+                "side_margin_m": self.side_margin_m,
                 "fresh": fresh, "ahead_m": ahead, "near_cells": len(self._near)}

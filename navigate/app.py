@@ -99,7 +99,8 @@ ROBOT_FOOTPRINT = {  # turn check's outline, from the axle centre (Ben, 2026-12-
     "half_width": service_cfg.get("robot_width_m", 0.467) / 2, "axle_back": service_cfg.get("axle_behind_imu_m", 0.083)}
 obstacle_stop = ObstacleStop(service_cfg.get("obstacle_stop", False), service_cfg.get("obstacle_stop_m", 0.5),
                              service_cfg.get("obstacle_stop_max_age_s", 1.0), ROBOT_FOOTPRINT,
-                             service_cfg.get("obstacle_turn_margin_m", 0.2))
+                             service_cfg.get("obstacle_turn_margin_m", 0.2),
+                             service_cfg.get("obstacle_side_margin_m", 0.15))
 OBSTACLE_POLL_HZ = 5
 OBSTACLE_TIMEOUT_S = 0.3
 
@@ -551,10 +552,10 @@ def _stopped_for_obstacle(position, now):
         return False
     if status.get("corner_turn") is not None:
         return _turn_blocked(runner, status["corner_turn"], position, now)
-    reason = obstacle_stop.reason(now)
+    reason = obstacle_stop.reason(now, position["heading_deg"])
     if reason is None:
         return False
-    _write_obstacle_stop_event({"event": "stop", "ahead_m": obstacle_stop.fresh_ahead_m(now)[1],
+    _write_obstacle_stop_event({"event": "stop", "ahead_m": obstacle_stop.last_ahead_m,
                                 "stop_m": obstacle_stop.stop_m, "lat": position["lat"], "lon": position["lon"],
                                 "heading_deg": position["heading_deg"], "path_name": _current_path_name})
     logging.warning("[navigate] Obstacle stop: %s", reason)
