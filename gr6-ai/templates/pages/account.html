@@ -1,0 +1,91 @@
+{# title: Account #}
+{% extends "base.html" %}
+{% block title %}GR6 — GR6-AI account{% endblock %}
+
+{% block content %}
+<div class="row g-3">
+  <div class="col-md-6">
+    <div class="card h-100"><div class="card-body">
+      <h6 class="card-title">API key</h6>
+      <p class="mb-1">Expires: <b id="exp">—</b> <span id="expbadge" class="badge"></span></p>
+      <p class="mb-1">Check: <span id="key" class="badge text-bg-secondary">?</span> <span id="keydetail" class="small"></span></p>
+      <p class="small text-body-secondary mb-2" id="keychecked"></p>
+      <button id="check" class="btn btn-sm btn-outline-primary">Check the key now</button>
+      <p class="small text-body-secondary mt-2 mb-0">The check is free (Anthropic's model list). The expiry date
+        is <code>key_expires</code> in config.yaml - an ordinary key can't read its own. The key itself is in
+        <code>/etc/gr6-ai.env</code> on hassel.</p>
+    </div></div>
+  </div>
+  <div class="col-md-6">
+    <div class="card h-100"><div class="card-body">
+      <h6 class="card-title">Spend</h6>
+      <table class="table table-sm mb-2">
+        <tr><td>Today</td><td class="text-end" id="today"></td></tr>
+        <tr><td>Last 30 days</td><td class="text-end" id="m30"></td></tr>
+        <tr><td>Total</td><td class="text-end" id="total"></td></tr>
+        <tr><td>Daily limit</td><td class="text-end" id="limit"></td></tr>
+      </table>
+      <div id="models" class="small"></div>
+      <p class="small text-body-secondary mt-2 mb-0">Worked out from each reply's token counts and the prices in
+        config.yaml (<code>prices_usd_per_mtok</code>) - exact for this key, if the prices are right.</p>
+    </div></div>
+  </div>
+  <div class="col-12">
+    <div class="card"><div class="card-body">
+      <h6 class="card-title">Credits</h6>
+      <p class="mb-2">Left (approximately): <b id="left">—</b></p>
+      <table class="table table-sm" id="credits"><thead><tr><th>Date</th><th class="text-end">Added</th><th>Note</th></tr></thead><tbody></tbody></table>
+      <div class="input-group input-group-sm" style="max-width: 28rem">
+        <span class="input-group-text">$</span>
+        <input id="usd" type="number" min="0.01" step="0.01" class="form-control" placeholder="amount topped up">
+        <input id="cnote" class="form-control" placeholder="note">
+        <button id="add" class="btn btn-outline-primary">Add top-up</button>
+      </div>
+      <p class="small text-body-secondary mt-2 mb-0">Anthropic doesn't let an ordinary key read the balance, so type in
+        each top-up you make in the Console; this subtracts what GR6-AI has spent since the first one. If anything
+        else uses the same account, the Console's figure is the real one.</p>
+    </div></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const usd = x => x == null ? "—" : `$${Number(x).toFixed(x < 1 ? 4 : 2)}`;
+  async function load() {
+    const st = await (await fetch("/api/status")).json();
+    const e = st.expiry || {};
+    $("exp").textContent = e.expires || "not set";
+    $("expbadge").textContent = e.days_left == null ? "" : e.level === "expired" ? "expired" : `${e.days_left} days left`;
+    $("expbadge").className = "badge " + ({ ok: "text-bg-success", warn: "text-bg-warning", alert: "text-bg-danger", expired: "text-bg-danger" }[e.level] || "");
+    const k = st.key || {};
+    $("key").textContent = k.ok === true ? "OK" : k.ok === false ? "problem" : "?";
+    $("key").className = "badge " + (k.ok === true ? "text-bg-success" : k.ok === false ? "text-bg-danger" : "text-bg-secondary");
+    $("keydetail").textContent = (k.detail || "") + (k.vision === true ? " · images: yes" : k.vision === false ? " · images: NO" : "");
+    $("keychecked").textContent = k.checked ? `checked ${k.checked.replace("T", " ")}` : "";
+    const s = st.spend || {};
+    $("today").textContent = usd(s.today_usd); $("m30").textContent = usd(s.last30_usd);
+    $("total").textContent = `${usd(s.total_usd)} (${s.calls || 0} calls)`; $("limit").textContent = usd(st.daily_limit_usd);
+    $("models").textContent = Object.entries(s.by_model || {}).map(([m, v]) => `${m}: ${v.calls} calls, ${usd(v.usd)}`).join(" · ");
+    $("left").textContent = s.remaining_usd == null ? "no top-ups entered yet" : usd(s.remaining_usd);
+    const tb = $("credits").querySelector("tbody"); tb.replaceChildren();
+    for (const c of s.credits || []) {
+      const tr = document.createElement("tr");
+      for (const [v, cls] of [[c.date, ""], [usd(c.usd), "text-end"], [c.note || "", ""]]) {
+        const td = document.createElement("td"); td.className = cls; td.textContent = v; tr.appendChild(td); }
+      tb.appendChild(tr);
+    }
+  }
+  $("check").onclick = async () => { $("check").disabled = true; await fetch("/api/check-key", { method: "POST" }); $("check").disabled = false; load(); };
+  $("add").onclick = async () => {
+    const r = await fetch("/api/credits", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ usd: $("usd").value, note: $("cnote").value }) });
+    if (!r.ok) { alert("Enter an amount between 0 and 1000"); return; }
+    $("usd").value = ""; $("cnote").value = ""; load();
+  };
+  load(); setInterval(load, 10000);
+})();
+</script>
+{% endblock %}

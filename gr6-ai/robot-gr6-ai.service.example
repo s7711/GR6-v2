@@ -1,0 +1,14 @@
+[Unit]
+Description=GR6 GR6-AI (Claude: handles job aborts)
+After=network.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/share/GR6-v2
+# ANTHROPIC_API_KEY=... - root-owned, chmod 600, never in the repo
+EnvironmentFile=/etc/gr6-ai.env
+ExecStart=/home/pi/share/GR6-v2/venv/bin/python3 gr6-ai/app.py
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

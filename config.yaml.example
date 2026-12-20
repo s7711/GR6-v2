@@ -297,3 +297,24 @@ services:
     port: 8017
     web_ui: true
     # Read-only file browser over this repo folder - see files/files-prd.md.
+
+  gr6-ai:
+    machine: [hassel]
+    unit: robot-gr6-ai.service
+    host: 0.0.0.0
+    port: 8018
+    web_ui: true
+    # Claude, watching jobs: on an abort it looks, drives and resumes, or gives up with a report - see gr6-ai/gr6-ai-prd.md.
+    # The API key is in /etc/gr6-ai.env (systemd EnvironmentFile), never here.
+    enabled: true                    # handle job aborts (the Live page's switch overrides this, remembered in data/state.json)
+    model: claude-haiku-5-5
+    effort: medium
+    key_expires: "2027-06-01"        # an ordinary key can't read its own expiry - warnings from 30 days before
+    boundary_file: gr6-ai/data/boundary.json   # hard limit: {"keep_in": [[lat, lon], ...], "keep_out": [[[lat, lon], ...]]} - private
+    max_actions_per_incident: 20
+    max_incidents_per_job: 3         # within 2 hours; then it's left for Ben
+    daily_spend_limit_usd: 1.0
+    prices_usd_per_mtok:             # [input, output] - for the spend figures; check against Anthropic's pricing page
+      claude-haiku-5-5: [0.10, 0.50]
+      claude-sonnet-5-5: [2.0, 10.0]
+      claude-opus-5-5: [4.0, 20.0]

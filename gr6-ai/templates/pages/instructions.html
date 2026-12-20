@@ -1,0 +1,68 @@
+{# title: Instructions #}
+{% extends "base.html" %}
+{% block title %}GR6 — GR6-AI instructions{% endblock %}
+
+{% block content %}
+<style>
+  #view { white-space: pre-wrap; font-family: var(--bs-font-monospace); font-size: .88rem; }
+  #edit { font-family: var(--bs-font-monospace); font-size: .88rem; min-height: 70vh; }
+</style>
+<ul class="nav nav-tabs mb-2">
+  <li class="nav-item"><a class="nav-link active" href="#robot" data-which="robot">ROBOT.md</a></li>
+  <li class="nav-item"><a class="nav-link" href="#site" data-which="site">Site notes</a></li>
+</ul>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+  <span class="small text-body-secondary" id="meta"></span>
+  <span class="ms-auto"></span>
+  <button id="editbtn" class="btn btn-sm btn-outline-primary">Edit</button>
+  <button id="save" class="btn btn-sm btn-primary d-none">Save</button>
+  <button id="cancel" class="btn btn-sm btn-outline-secondary d-none">Cancel</button>
+</div>
+<div id="view" class="border rounded p-2"></div>
+<textarea id="edit" class="form-control d-none" spellcheck="true"></textarea>
+<p class="small text-body-secondary mt-2" id="help"></p>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const HELP = {
+    robot: "What GR6-AI is told at the start of every incident: the robot, its tools, what aborts mean and what to try. " +
+           "Read fresh each time - a save takes effect at the next incident. In the repo (public): nothing about where the robot is.",
+    site: "Notes about this garden (where wheels get stuck, what's where). Added to ROBOT.md for every incident. " +
+          "In the data folder - private, never on GitHub.",
+  };
+  let which = location.hash === "#site" ? "site" : "robot", data = null;
+  async function load() {
+    data = await (await fetch(`/api/instructions/${which}`)).json();
+    $("view").textContent = data.text || "(empty)";
+    $("meta").textContent = `${data.path}` + (data.modified ? ` · saved ${data.modified.replace("T", " ")}` : "") +
+      (data.history.length ? ` · ${data.history.length} earlier version(s) kept in gr6-ai/data/history` : "");
+    $("help").textContent = HELP[which];
+    document.querySelectorAll(".nav-link").forEach(a => a.classList.toggle("active", a.dataset.which === which));
+    editing(false);
+  }
+  function editing(on) {
+    $("view").classList.toggle("d-none", on); $("edit").classList.toggle("d-none", !on);
+    $("editbtn").classList.toggle("d-none", on); $("save").classList.toggle("d-none", !on); $("cancel").classList.toggle("d-none", !on);
+    if (on) { $("edit").value = data.text; $("edit").focus(); }
+  }
+  document.querySelectorAll(".nav-link").forEach(a => a.onclick = e => {
+    e.preventDefault();
+    if (!$("edit").classList.contains("d-none") && $("edit").value !== data.text && !confirm("Discard your changes?")) return;
+    which = a.dataset.which; history.replaceState(null, "", "#" + which); load();
+  });
+  $("editbtn").onclick = () => editing(true);
+  $("cancel").onclick = () => { if ($("edit").value === data.text || confirm("Discard your changes?")) editing(false); };
+  $("save").onclick = async () => {
+    const r = await fetch(`/api/instructions/${which}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: $("edit").value }) });
+    if (!r.ok) { alert("Save failed"); return; }
+    load();
+  };
+  window.addEventListener("beforeunload", e => { if (!$("edit").classList.contains("d-none") && $("edit").value !== data.text) e.preventDefault(); });
+  load();
+})();
+</script>
+{% endblock %}

@@ -96,6 +96,11 @@ services exist so far:
 - **`files`** — a read-only file browser over the repo folder on the
   robot: folders and files like a file manager, click a file to view it
   in the browser, or download it. See `files/files-prd.md`.
+- **`gr6-ai`** — Claude, watching the robot's jobs: when one aborts it
+  looks (camera, obstacle grid, map), drives (turn, drive to a point,
+  back up) and resumes the job, or gives up with a report. Hard boundary,
+  spend limits; pages for what it's doing, the key and spend, and its
+  instructions (`gr6-ai/ROBOT.md`). See `gr6-ai/gr6-ai-prd.md`.
 
 See "Suggested migration order" in `top-prd.md` for the order these
 were built in and what's still to come (`safety`, built on top of

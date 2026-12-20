@@ -75,3 +75,6 @@ vision-maps/data/
 
 # Per-pair obstacle logs - this robot's real run data, see obstacle-geometry-prd.md
 obstacle-geometry/data/
+
+# GR6-AI's incidents, spend, credits, boundary, site notes - this robot's real-world data, see gr6-ai-prd.md
+gr6-ai/data/

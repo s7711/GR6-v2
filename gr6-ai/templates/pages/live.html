@@ -1,0 +1,157 @@
+{# title: Live #}
+{% extends "base.html" %}
+{% block title %}GR6 — GR6-AI{% endblock %}
+
+{% block content %}
+<style>
+  .tl > div { border-left: 3px solid var(--bs-border-color); padding: .25rem .75rem; margin-bottom: .4rem; }
+  .tl .thinking { color: var(--bs-secondary-color); font-style: italic; white-space: pre-wrap; font-size: .9rem; }
+  .tl .text { white-space: pre-wrap; }
+  .tl .tool { border-left-color: var(--bs-info); font-family: var(--bs-font-monospace); font-size: .9rem; }
+  .tl .result pre, .tl .start pre { white-space: pre-wrap; font-size: .82rem; margin: .25rem 0; }
+  .tl .result.err { border-left-color: var(--bs-danger); }
+  .tl .usage { color: var(--bs-secondary-color); font-size: .75rem; border-left-color: transparent; }
+  .tl .finish { border-left-color: var(--bs-success); }
+  .tl .finish.gave_up, .tl .error { border-left-color: var(--bs-danger); }
+  .tl img { max-width: 320px; width: 48%; margin: .2rem .4rem .2rem 0; border-radius: .25rem; }
+  #past tr { cursor: pointer; }
+</style>
+
+<div class="d-flex flex-wrap align-items-center gap-3 mb-2">
+  <div class="form-check form-switch m-0">
+    <input class="form-check-input" type="checkbox" role="switch" id="enabled">
+    <label class="form-check-label" for="enabled">Handle job aborts</label>
+  </div>
+  <span id="state" class="badge text-bg-secondary">—</span>
+  <span id="key" class="badge text-bg-secondary">key ?</span>
+  <span id="expiry" class="badge d-none"></span>
+  <span class="small text-body-secondary" id="model"></span>
+  <span class="small text-body-secondary ms-auto" id="spend"></span>
+</div>
+
+<div class="input-group input-group-sm mb-3">
+  <input id="note" class="form-control" placeholder="Test (look only, no moves): e.g. What can you see? Where is the robot?">
+  <button id="test" class="btn btn-outline-primary">Ask</button>
+</div>
+
+<h6 id="title" class="mb-2">No incident yet</h6>
+<div id="tl" class="tl mb-4"></div>
+
+<h6>Past incidents</h6>
+<div class="table-responsive">
+  <table class="table table-sm table-hover" id="past">
+    <thead><tr><th>Started</th><th>Job</th><th>Reason</th><th>Outcome</th><th class="text-end">Actions</th><th class="text-end">Cost</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let shownId = null, following = true, lastBusy = null;
+
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function imgs(parent, iid, names) {
+    for (const n of names || []) { const a = el("a"); a.href = `/api/incidents/${iid}/img/${n}`; a.target = "_blank";
+      const i = el("img"); i.src = a.href; a.appendChild(i); parent.appendChild(a); }
+  }
+  const OUT = { recovered: "success", gave_up: "danger", nothing_to_do: "secondary" };
+
+  function addEvent(iid, ev) {
+    let d;
+    switch (ev.kind) {
+      case "start": d = el("div", "start"); d.appendChild(el("div", "fw-semibold", ev.text));
+        d.appendChild(el("pre", null, ev.status)); imgs(d, iid, ev.images); break;
+      case "thinking": d = el("div", "thinking", ev.text); break;
+      case "text": d = el("div", "text", ev.text); break;
+      case "tool": d = el("div", "tool", `→ ${ev.name}(${Object.entries(ev.input || {}).map(([k, v]) => `${k}=${v}`).join(", ")})`); break;
+      case "result": d = el("div", "result" + (ev.error ? " err" : "")); d.appendChild(el("pre", null, ev.text)); imgs(d, iid, ev.images); break;
+      case "usage": d = el("div", "usage", `turn ${ev.turn}: $${(ev.usd || 0).toFixed(4)} · ${ev.input} in (${ev.cache_read || 0} cached) · ${ev.output} out`); break;
+      case "finish": d = el("div", "finish " + ev.outcome);
+        d.appendChild(el("span", `badge text-bg-${OUT[ev.outcome] || "secondary"} me-2`, ev.outcome));
+        d.appendChild(el("span", "text", ev.report)); break;
+      case "error": d = el("div", "error text-danger", ev.text); break;
+      default: return;
+    }
+    const t = el("span", "small text-body-secondary me-2", (ev.t || "").slice(11));
+    d.prepend(t);
+    $("tl").appendChild(d);
+  }
+
+  async function show(iid) {
+    const r = await fetch(`/api/incidents/${iid}`); const j = await r.json();
+    shownId = iid; $("tl").replaceChildren();
+    const s = j.summary || {};
+    $("title").textContent = `Incident ${iid}` + (s.job ? ` — ${s.job}` : "") + (s.test ? " (test)" : "");
+    for (const ev of j.events) addEvent(iid, ev);
+  }
+
+  async function loadPast() {
+    const r = await fetch("/api/incidents"); const list = await r.json();
+    const tb = $("past").querySelector("tbody"); tb.replaceChildren();
+    for (const s of list) {
+      const tr = el("tr");
+      tr.appendChild(el("td", null, (s.started || "").replace("T", " ")));
+      tr.appendChild(el("td", null, s.job || (s.test ? "test" : "")));
+      tr.appendChild(el("td", "small", s.reason || ""));
+      const o = el("td"); o.appendChild(el("span", `badge text-bg-${OUT[s.outcome] || "secondary"}`, s.outcome || "?")); tr.appendChild(o);
+      tr.appendChild(el("td", "text-end", s.actions ?? ""));
+      tr.appendChild(el("td", "text-end", s.usd != null ? `$${s.usd.toFixed(3)}` : ""));
+      tr.onclick = () => { following = false; show(s.id); };
+      tb.appendChild(tr);
+    }
+    if (shownId === null && list.length) show(list[0].id);
+  }
+
+  function badges(st) {
+    $("enabled").checked = st.enabled;
+    const busy = st.busy;
+    $("state").textContent = busy ? `handling ${st.incident.test ? "test" : "incident"} ${st.incident.id}` : (st.enabled ? "watching" : "off");
+    $("state").className = "badge " + (busy ? "text-bg-warning" : st.enabled ? "text-bg-success" : "text-bg-secondary");
+    const k = st.key || {};
+    $("key").textContent = k.ok === true ? "key OK" : k.ok === false ? "key problem" : "key ?";
+    $("key").className = "badge " + (k.ok === true ? "text-bg-success" : k.ok === false ? "text-bg-danger" : "text-bg-secondary");
+    $("key").title = k.detail || "";
+    const e = st.expiry || {};
+    if (e.level && e.level !== "ok") {
+      $("expiry").classList.remove("d-none");
+      $("expiry").textContent = e.level === "expired" ? "key expired" : `key expires in ${e.days_left} days`;
+      $("expiry").className = "badge " + (e.level === "warn" ? "text-bg-warning" : "text-bg-danger");
+    }
+    $("model").textContent = `${st.model} · effort ${st.effort}` + (st.poll_error ? ` · can't reach jobs: ${st.poll_error}` : "");
+    const sp = st.spend || {};
+    $("spend").textContent = `today $${(sp.today_usd || 0).toFixed(3)} of $${(st.daily_limit_usd || 0).toFixed(2)}` +
+      (sp.remaining_usd != null ? ` · credit left ≈ $${sp.remaining_usd.toFixed(2)}` : "");
+    if (lastBusy === true && !busy) loadPast();
+    lastBusy = busy;
+  }
+
+  function connect() {
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/live`);
+    ws.onmessage = m => {
+      const msg = JSON.parse(m.data);
+      badges(msg.status);
+      if (msg.incident_id && following) {
+        if (msg.incident_id !== shownId) { shownId = msg.incident_id; $("tl").replaceChildren();
+          const inc = msg.status.incident || {};
+          $("title").textContent = `Incident ${shownId}` + (inc.job ? ` — ${inc.job}` : "") + (inc.test ? " (test)" : "") + " — live"; }
+        for (const ev of msg.events) addEvent(shownId, ev);
+      }
+    };
+    ws.onclose = () => setTimeout(connect, 2000);
+  }
+
+  $("enabled").onchange = () => fetch("/api/enabled", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: $("enabled").checked }) });
+  $("test").onclick = async () => {
+    following = true;
+    const r = await fetch("/api/test", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: $("note").value }) });
+    const j = await r.json(); if (!j.ok) alert(j.reason);
+  };
+  loadPast(); connect();
+})();
+</script>
+{% endblock %}
