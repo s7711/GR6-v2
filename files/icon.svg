@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GR6-v2 files: a sheet of paper with a folded corner and three lines of
+     text. Drawn for this project, not sourced from any icon set;
+     white-on-black-circle like the other icons (see oxts-nav/icon.svg). -->
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <circle cx="50" cy="50" r="50" fill="#000000"/>
+  <path d="M30 20 H58 L72 34 V80 H30 Z" fill="#ffffff"/>
+  <path d="M58 20 V34 H72" fill="none" stroke="#000000" stroke-width="3" stroke-linejoin="round"/>
+  <g fill="#000000">
+    <rect x="37" y="45" width="28" height="4" rx="2"/>
+    <rect x="37" y="55" width="28" height="4" rx="2"/>
+    <rect x="37" y="65" width="18" height="4" rx="2"/>
+  </g>
+</svg>

@@ -93,6 +93,9 @@ services exist so far:
   grid around the robot. Observe only so far; a Live page shows the
   grid and the latest frame. See
   `obstacle-geometry/obstacle-geometry-prd.md`.
+- **`files`** — a read-only file browser over the repo folder on the
+  robot: folders and files like a file manager, click a file to view it
+  in the browser, or download it. See `files/files-prd.md`.
 
 See "Suggested migration order" in `top-prd.md` for the order these
 were built in and what's still to come (`safety`, built on top of

@@ -1,0 +1,106 @@
+{# title: Browse #}
+{% extends "base.html" %}
+{% block title %}GR6 — Files{% endblock %}
+
+{% block content %}
+<style>
+  #list td { font-variant-numeric: tabular-nums; vertical-align: middle; }
+  #list td.name a { text-decoration: none; word-break: break-all; }
+  #list .ico { width: 1.4rem; display: inline-block; text-align: center; }
+  #crumbs .breadcrumb { margin-bottom: 0; }
+</style>
+
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+  <nav id="crumbs" aria-label="Folder"></nav>
+  <span class="ms-auto small text-body-secondary" id="count"></span>
+</div>
+<input id="filter" class="form-control form-control-sm mb-2" placeholder="Filter this folder by name" autocomplete="off">
+
+<div class="table-responsive">
+  <table class="table table-sm table-hover" id="list">
+    <thead><tr><th>Name</th><th class="text-end">Size</th><th class="d-none d-sm-table-cell">Modified</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+<p class="small text-body-secondary">
+  Read-only. Click a folder to open it, a file to view it in a new tab (pictures, text,
+  JSON, PDFs); ⬇ downloads it. Hidden files (names starting with a dot) aren't listed.
+</p>
+
+<script>
+(() => {
+  const tbody = document.querySelector("#list tbody");
+  const crumbs = document.getElementById("crumbs");
+  const count = document.getElementById("count");
+  const filter = document.getElementById("filter");
+  let current = null;
+
+  const enc = p => p.split("/").map(encodeURIComponent).join("/");
+  const size = n => n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} kB`
+    : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+  const when = t => { const d = new Date(t * 1000); const p = x => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  const pathFromHash = () => decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+
+  function el(tag, attrs = {}, text) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function drawCrumbs(path, root) {
+    const ol = el("ol", { class: "breadcrumb" });
+    const parts = path ? path.split("/") : [];
+    const items = [[root.split("/").pop() || root, ""]].concat(parts.map((p, i) => [p, parts.slice(0, i + 1).join("/")]));
+    items.forEach(([label, target], i) => {
+      const li = el("li", { class: "breadcrumb-item" + (i === items.length - 1 ? " active" : "") });
+      if (i === items.length - 1) li.textContent = label;
+      else li.appendChild(el("a", { href: "#/" + target }, label));
+      ol.appendChild(li);
+    });
+    crumbs.replaceChildren(ol);
+  }
+
+  function draw() {
+    if (!current) return;
+    const q = filter.value.trim().toLowerCase();
+    const rows = current.entries.filter(e => !q || e.name.toLowerCase().includes(q));
+    const frag = document.createDocumentFragment();
+    if (current.path) {
+      const up = current.path.split("/").slice(0, -1).join("/");
+      const tr = el("tr"); const td = el("td", { class: "name", colspan: 4 });
+      const a = el("a", { href: "#/" + up }); a.appendChild(el("span", { class: "ico" }, "↰")); a.append(" ..");
+      td.appendChild(a); tr.appendChild(td); frag.appendChild(tr);
+    }
+    for (const e of rows) {
+      const rel = current.path ? `${current.path}/${e.name}` : e.name;
+      const tr = el("tr"); const name = el("td", { class: "name" });
+      const a = e.dir ? el("a", { href: "#/" + rel }) : el("a", { href: "/raw/" + enc(rel), target: "_blank", rel: "noopener" });
+      a.appendChild(el("span", { class: "ico" }, e.dir ? "📁" : "📄")); a.append(" " + e.name);
+      name.appendChild(a); tr.appendChild(name);
+      tr.appendChild(el("td", { class: "text-end text-nowrap" }, size(e.size)));
+      tr.appendChild(el("td", { class: "text-nowrap text-body-secondary d-none d-sm-table-cell" }, when(e.mtime)));
+      const dl = el("td", { class: "text-end" });
+      if (!e.dir) dl.appendChild(el("a", { href: "/raw/" + enc(rel) + "?download=1", title: "Download", class: "text-decoration-none" }, "⬇"));
+      tr.appendChild(dl); frag.appendChild(tr);
+    }
+    tbody.replaceChildren(frag);
+    const more = current.total > current.entries.length ? ` (first ${current.entries.length} shown)` : "";
+    count.textContent = `${current.total} item${current.total === 1 ? "" : "s"}${more}` + (q ? `, ${rows.length} match` : "");
+  }
+
+  async function load() {
+    const path = pathFromHash();
+    const r = await fetch("/api/list?path=" + encodeURIComponent(path));
+    if (!r.ok) { tbody.replaceChildren(); count.textContent = `Can't open "${path}" (${r.status})`; return; }
+    current = await r.json(); filter.value = "";
+    drawCrumbs(current.path, current.root); draw(); window.scrollTo(0, 0);
+  }
+
+  filter.addEventListener("input", draw);
+  window.addEventListener("hashchange", load);
+  load();
+})();
+</script>
+{% endblock %}

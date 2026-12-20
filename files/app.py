@@ -1,0 +1,106 @@
+"""GR6-v2 files: a read-only file browser over the repo folder on this
+machine (~/share/GR6-v2), for looking at things the services write -
+pictures, notes, logs, maps - from a browser. Click a folder to open it,
+click a file to view it in the browser (pictures, text, JSON, PDFs), or
+use its download link. Never writes anything. See files-prd.md.
+"""
+import mimetypes
+import sys
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, request, send_file
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+from shared.config import load_config  # noqa: E402
+from shared.web import manager_url, register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
+
+PAGES_DIR = HERE / "templates" / "pages"
+MAX_ENTRIES = 5000          # a recording's frames/ folder holds ~10 000 pictures: list the first ones, say so
+# Shown as text in the browser rather than downloaded (the browser would
+# otherwise offer to save .jsonl, .yaml, .py, ...)
+TEXT_SUFFIXES = {".txt", ".md", ".py", ".js", ".css", ".html", ".sh", ".yaml", ".yml", ".json", ".jsonl",
+                 ".log", ".csv", ".cfg", ".ini", ".toml", ".service", ".example", ".conf"}
+
+app = Flask(__name__)
+use_shared_templates(app)
+use_shared_static(app)
+register_pages(app, PAGES_DIR, index_slug="browse")
+
+
+@app.context_processor
+def inject_urls():
+    """The shared header's manager link and status badges (as every other app)."""
+    browser_host = request.host.split(":")[0]
+    return {
+        "manager_url": manager_url(browser_host),
+        "oxtsnav_ws_url": service_url(browser_host, "oxts-nav", scheme="ws") + "/ws/nav",
+        "aruco_ws_url": service_url(browser_host, "aruco", scheme="ws") + "/ws/aruco",
+        "drive_ws_url": service_url(browser_host, "drive", scheme="ws") + "/ws/drive",
+        "wheelspeed_ws_url": service_url(browser_host, "wheelspeed", scheme="ws") + "/ws/wheelspeed",
+    }
+
+
+def resolve(rel: str, root: Path = None) -> Path:
+    """rel (relative to root) as a real path, refusing anything that ends up
+    outside root - '..', absolute paths, or a symlink pointing elsewhere."""
+    root = (root or ROOT).resolve()
+    p = (root / (rel or "").strip("/")).resolve()
+    if p != root and root not in p.parents:
+        abort(404)
+    if not p.exists():
+        abort(404)
+    return p
+
+
+def listing(d: Path, root: Path = None) -> dict:
+    root = (root or ROOT).resolve()
+    entries = []
+    try:
+        it = sorted(d.iterdir(), key=lambda e: e.name.lower())
+    except PermissionError:
+        abort(403)
+    for e in it:
+        if e.name.startswith("."):
+            continue
+        try:
+            st = e.stat()
+            real = e.resolve()
+        except OSError:           # dangling symlink
+            continue
+        if real != root and root not in real.parents:
+            continue              # a symlink out of the root: raw() would refuse it anyway
+        entries.append({"name": e.name, "dir": e.is_dir(), "size": None if e.is_dir() else st.st_size,
+                        "mtime": st.st_mtime})
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+    rel = "" if d == root else str(d.relative_to(root))
+    return {"path": rel, "root": str(root), "total": len(entries), "entries": entries[:MAX_ENTRIES]}
+
+
+@app.get("/api/list")
+def api_list():
+    d = resolve(request.args.get("path", ""))
+    if not d.is_dir():
+        abort(400)
+    return jsonify(listing(d))
+
+
+@app.get("/raw/<path:rel>")
+def raw(rel):
+    p = resolve(rel)
+    if p.is_dir():
+        abort(400)
+    download = request.args.get("download") == "1"
+    mime = mimetypes.guess_type(p.name)[0]
+    if p.suffix.lower() in TEXT_SUFFIXES and mime not in ("image/svg+xml", "text/html"):
+        mime = "text/plain"
+    elif mime == "text/html":
+        mime = "text/plain"     # show the source, don't run another app's page here
+    return send_file(p, mimetype=mime or "application/octet-stream", as_attachment=download,
+                     download_name=p.name, conditional=True)
+
+
+if __name__ == "__main__":
+    cfg = load_config()["services"]["files"]
+    app.run(host=cfg["host"], port=cfg["port"], threaded=True)
