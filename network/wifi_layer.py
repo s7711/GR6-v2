@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE.parent))
 from shared.layers import Layer  # noqa: E402
 
 CELL_M = 1.0
-SCALE = {"field": "signal", "unit": "dBm", "min": -80, "max": -35}   # 261220 logs: -75 to -37
+SCALE = {"field": "signal", "unit": "dBm", "min": -80, "max": -35, "ramp": "sequential"}   # 261220 logs: -75 to -37
 NOT_APS = {"t", "lat", "lon", "connected_bssid"}
 
 

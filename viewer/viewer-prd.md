@@ -177,9 +177,11 @@ as the logs: no registration, the viewer only reads.
 - `layer.json` - how to show it: `title`, `kind` (`image`, `features`
   or `cells`), and optional `color`, `default_on`, `order` (higher draws
   on top), `timeless` (ignore the age filter - boundaries, maps,
-  the scale-factor map), `cell_m` and `value` (`{"field", "min", "max", "unit"}`,
-  colour scale for cells, blue to red; the key shows the scale, not a
-  colour), and for images `image` (file name) and
+  the scale-factor map), `cell_m` and `value` (`{"field", "min", "max", "unit", "ramp"}`,
+  colour scale for cells: `ramp` "diverging" (default, blue - white -
+  red, for values around a middle like the wheel scale factor) or
+  "sequential" (white to red, more is more, like WiFi signal); the key
+  shows the scale, not a colour), and for images `image` (file name) and
   `bounds` (`{"north", "south", "east", "west"}`, degrees).
 - `*.jsonl` - the features, one JSON object per line. Growing layers
   write one file per day (`yymmdd.jsonl`) so past days never change;

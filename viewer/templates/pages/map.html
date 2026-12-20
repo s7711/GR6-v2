@@ -58,8 +58,19 @@ const data = {};               // id -> prepared features
 const images = {};             // id -> {img, modified}
 let fitted = false;
 
-// The value colour scale (valueColor below) as a CSS swatch, for the panel and legend.
-const GRADIENT = "linear-gradient(90deg, rgb(33,102,172), rgb(247,247,247), rgb(178,24,43))";
+// Value colour scales (layer.json value.ramp, valueColor below), and each
+// as a CSS swatch for the panel and legend. "diverging" (default): blue -
+// white - red, for values either side of a middle (wheel scale factor
+// around 1). "sequential": white (low) to red (high), for "more is more"
+// (WiFi signal - Ben).
+const RAMPS = {
+  diverging: [[33, 102, 172], [247, 247, 247], [178, 24, 43]],
+  sequential: [[255, 245, 240], [251, 106, 74], [165, 15, 21]],
+};
+function rampOf(scale) { return RAMPS[scale.ramp] || RAMPS.diverging; }
+function gradientCss(scale) {
+  return `linear-gradient(90deg, ${rampOf(scale).map((c) => `rgb(${c.join(",")})`).join(", ")})`;
+}
 const PALETTE = ["#0d6efd", "#d63384", "#198754", "#6f42c1", "#fd7e14", "#20c997", "#6c757d"];
 
 function sinceValue() {
@@ -92,7 +103,7 @@ function rgba(color, a) {
 function valueColor(v, scale) {
   if (v === null || v === undefined) return "rgba(108,117,125,0.6)";
   const x = Math.max(0, Math.min(1, (v - scale.min) / (scale.max - scale.min)));
-  const lo = [33, 102, 172], mid = [247, 247, 247], hi = [178, 24, 43];
+  const [lo, mid, hi] = rampOf(scale);
   const [a, b, k] = x < 0.5 ? [lo, mid, x * 2] : [mid, hi, (x - 0.5) * 2];
   const c = a.map((ai, i) => Math.round(ai + (b[i] - ai) * k));
   return `rgba(${c[0]},${c[1]},${c[2]},0.85)`;
@@ -123,7 +134,7 @@ function buildPanel() {
       <label class="form-check-label small" for="ly-${i}"></label>`;
     div.querySelector("label").textContent = `${l.title}` + (l.timeless ? "" : "");
     const sw = document.createElement("span");
-    sw.style.cssText = l.value ? `display:inline-block;width:30px;height:10px;margin-left:6px;background:${GRADIENT}`
+    sw.style.cssText = l.value ? `display:inline-block;width:30px;height:10px;margin-left:6px;background:${gradientCss(l.value)}`
       : `display:inline-block;width:10px;height:10px;margin-left:6px;background:${l.color || PALETTE[i % PALETTE.length]}`;
     div.querySelector("label").appendChild(sw);
     div.querySelector("input").addEventListener("change", (e) => { enabled[l.id] = e.target.checked; loadAndDraw(); });
@@ -191,7 +202,7 @@ function render(since) {
     const scale = l.value;
     if (scale) {
       const unit = scale.unit ? " " + escapeHtml(scale.unit) : "";
-      legend.push(`${escapeHtml(l.title)}: ${scale.min}${unit} <span style="display:inline-block;width:40px;height:10px;background:${GRADIENT}"></span> ${scale.max}${unit}`);
+      legend.push(`${escapeHtml(l.title)}: ${scale.min}${unit} <span style="display:inline-block;width:40px;height:10px;background:${gradientCss(scale)}"></span> ${scale.max}${unit}`);
     } else {
       legend.push(`<span style="display:inline-block;width:10px;height:10px;background:${l.color}"></span> ${escapeHtml(l.title)}`);
     }
