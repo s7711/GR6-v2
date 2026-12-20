@@ -68,7 +68,7 @@ POSITION_SD_M = 0.15
 LOW_INLIERS_REF = 150       # sd x max(1, this / inliers)
 COV_K = 20.0                # pose covariance x COV_K^2 - see the docstring (10 until 2026-12-18 midday: Ben, from the xNAV's vision innovations - the errors are heavy-tailed, so more fixes at a larger sd)
 COV_FLOOR_M = 0.03          # ...plus this^2 per axis
-HEADING_SD_DEG = 10.0  # 261212: vision heading read 2.4 deg below the INS from 261212 (0.3 deg on 261211), cause unknown - keep it loose
+HEADING_SD_DEG = 10.0  # default for config gad_heading_sd_deg (vision-maps section). 261212: vision heading read 2.4 deg below the INS from 261212 (0.3 deg on 261211), cause unknown - keep it loose
 ALIGNMENT_VAR = [0.01, 0.01, 0.01]   # hpr_ib is the configured mounting; camera mounting is calibrated
 LEVER_ARM_VAR = [1e-4, 1e-4, 1e-4]
 MIN_SEND_INLIERS = 30
@@ -106,6 +106,9 @@ class LiveVision:
                                      default={"nav": {}, "status": {}, "connection": {}})
         self.nav_buffer = NavBuffer()
         self.xnav_ip = cfg["xnav_ip"]
+        # GAD heading sd (deg). 261220 replays: ~0.5 deg offset, 0.7 deg minute scatter - but slow, not white,
+        # and sent at up to 5 Hz, so a tight value makes the Kalman filter over-trust it. Ben: leave at 10.
+        self.heading_sd_deg = float(services.get("vision-maps", {}).get("gad_heading_sd_deg", HEADING_SD_DEG))
         self._gad = None
         self._lock = threading.Lock()
         self._run = threading.Event()
@@ -337,7 +340,7 @@ class LiveVision:
         self._gad.send_packet(gp)
         gh = oxts_sdk.GadHeading(HEADING_STREAM_ID)
         gh.heading = heading % 360.0
-        gh.heading_var = HEADING_SD_DEG ** 2
+        gh.heading_var = self.heading_sd_deg ** 2
         gh.time_gps = [int(gps[0]), float(gps[1])]
         gh.aiding_alignment_fixed = list(self.hpr_ib)
         gh.aiding_alignment_var = ALIGNMENT_VAR
