@@ -573,7 +573,9 @@ def _turn_blocked(run, target_heading_deg, position, now):
         return False
     _write_obstacle_stop_event({"event": "turn", "turn_deg": round(turn_deg, 1), "lat": position["lat"],
                                 "lon": position["lon"], "heading_deg": position["heading_deg"],
-                                "running": _active_run_label(), "path_name": _current_path_name, "reason": reason})
+                                "running": _active_run_label(), "reason": reason,
+                                # a turn job's turn isn't on a path; _current_path_name is the last path run
+                                "path_name": _current_path_name if run is runner else None})
     logging.warning("[navigate] Obstacle turn check: %s", reason)
     run.abort_if_running(reason)
     return True

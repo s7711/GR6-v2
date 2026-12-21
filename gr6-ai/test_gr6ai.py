@@ -204,5 +204,61 @@ class IncidentTest(unittest.TestCase):
         self.assertIsNone(self.agent.incident)
 
 
+
+class BeforeFramesTest(unittest.TestCase):
+    """Frames from just before the stop: copied into the incident, offered to Claude."""
+
+    def _recording(self, root, name, start, times):
+        d = root / name
+        (d / "frames").mkdir(parents=True)
+        (d / "meta.json").write_text(json.dumps({"start_wall": start}))
+        with open(d / "frames.jsonl", "w") as f:
+            for t in times:
+                (d / "frames" / f"{t:.3f}.jpg").write_bytes(b"\xff\xd8" + str(t).encode())
+                f.write(json.dumps({"t": t, "file": f"frames/{t:.3f}.jpg"}) + "\n")
+            f.write('{"t": 12')            # a line still being written
+        return d
+
+    def test_save_and_pick(self):
+        import before_frames
+        root = Path(tempfile.mkdtemp())
+        self._recording(root / "rec", "261220_100000", 1000.0, [1001.0])
+        self._recording(root / "rec", "261220_100100", 1060.0, [1060 + 0.2 * i for i in range(50)])   # 1060-1069.8
+        frames = before_frames.save(root / "rec", 1070.0, root / "inc")
+        self.assertEqual(len(frames), 20)                # 1066.0 .. 1069.8 at 5 Hz
+        self.assertEqual(frames[-1]["dt"], 0.2)
+        meta = json.loads((root / "inc" / "before" / "frames.json").read_text())
+        self.assertEqual(meta["recording"], "261220_100100")
+        self.assertEqual(len(list((root / "inc" / "before").glob("*.jpg"))), 20)
+        picked = before_frames.pick(frames)
+        self.assertEqual([f["file"] for f in (picked[0], picked[-1])], [frames[0]["file"], frames[-1]["file"]])
+        self.assertEqual(before_frames.save(root / "rec", 900.0, root / "inc2"), [])     # before any recording
+        self.assertEqual(before_frames.save(None, 1070.0, root / "inc3"), [])
+
+    def test_incident_offers_before_stop(self):
+        root = Path(tempfile.mkdtemp())
+        now = time.time()
+        self._recording(root / "rec", "261220_100100", now - 30, [now - 3 + 0.2 * i for i in range(10)])
+        (root / "ROBOT.md").write_text("# test brief")
+        robot = FakeRobot()
+        ledger = ledger_module.Ledger(root, {"claude-haiku-5-5": [0.10, 0.50]})
+        cfg = {"model": "claude-haiku-5-5", "effort": "medium", "max_actions_per_incident": 2,
+               "daily_spend_limit_usd": 1.0, "max_incidents_per_job": 3}
+        ag = agent_module.Agent(cfg, robot, ledger, root, root / "ROBOT.md", root / "site.md", recordings_dir=root / "rec")
+        ag._client = FakeClient([
+            ([block("tool_use", id="1", name="before_stop", input={})], "tool_use"),
+            ([block("tool_use", id="2", name="finish", input={"outcome": "gave_up", "report": "box"})], "tool_use")])
+        self.assertTrue(ag.start_incident(job=robot.job))
+        for _ in range(200):
+            if ag.incident is None:
+                break
+            time.sleep(0.02)
+        s = ag.incidents()[0]
+        self.assertEqual(s["frames_before"], 10)
+        req = ag._client.requests
+        self.assertIn("before_stop", [t["name"] for t in req[0]["tools"]])
+        result = req[1]["messages"][2]["content"][0]["content"]   # user tool_result after the first reply
+        self.assertEqual([c["type"] for c in result], ["text", "image"] * 3)
+
 if __name__ == "__main__":
     unittest.main()

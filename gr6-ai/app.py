@@ -36,6 +36,7 @@ KEY_CHECK_S = 6 * 3600
 WS_HZ = 2
 IID = re.compile(r"^\d{6}_\d{6}$")
 IMG = re.compile(r"^t\d{2}_(camera\.jpg|map\.png)$")
+BEFORE_IMG = re.compile(r"^\d+\.\d+\.jpg$")      # recorder frame names (GPS seconds)
 
 logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
@@ -70,7 +71,9 @@ def _write_boundary_layer():
 
 _write_boundary_layer()
 ledger = ledger_module.Ledger(DATA_DIR, cfg["prices_usd_per_mtok"])
-brain = agent_module.Agent(cfg, robot, ledger, DATA_DIR, ROBOT_MD, SITE_MD)
+REC_CFG = cfg_all["services"].get("recorder", {})
+RECORDINGS_DIR = ROOT / REC_CFG.get("data_dir", "recorder/data") / "recordings"   # frames before a stop
+brain = agent_module.Agent(cfg, robot, ledger, DATA_DIR, ROBOT_MD, SITE_MD, recordings_dir=RECORDINGS_DIR)
 
 
 @app.context_processor
@@ -147,6 +150,17 @@ def api_incident_img(iid, name):
     if not IID.match(iid) or not IMG.match(name):
         abort(404)
     p = brain.dir / iid / name
+    if not p.exists():
+        abort(404)
+    return send_file(p, max_age=3600)
+
+
+@app.get("/api/incidents/<iid>/img/before/<name>")
+def api_incident_before_img(iid, name):
+    """A frame from just before the stop (before_frames.py)."""
+    if not IID.match(iid) or not BEFORE_IMG.match(name):
+        abort(404)
+    p = brain.dir / iid / "before" / name
     if not p.exists():
         abort(404)
     return send_file(p, max_age=3600)

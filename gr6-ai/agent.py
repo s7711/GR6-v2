@@ -20,6 +20,7 @@ from pathlib import Path
 
 import anthropic
 
+import before_frames
 import robot_io
 
 import sys  # noqa: E402
@@ -54,6 +55,9 @@ TOOLS = {
     "resume_job": _tool("resume_job", "Restart the aborted job from a step (0-based index; usually the turn_to_heading "
                         "just before the failed run_path). Watches it for 20 s and says whether it's still running.",
                         {"start_step": {"type": "integer"}}, ["start_step"]),
+    "before_stop": _tool("before_stop", "Up to 3 camera frames from the last ~4 s before the job stopped, oldest "
+                         "first: what the robot saw as it approached. Use it when the current view doesn't show "
+                         "what stopped it (e.g. the object is now too close or beside the robot)."),
     "finish": _tool("finish", "End the incident. outcome: recovered (job running again or finished), gave_up (Ben needs "
                     "to help), nothing_to_do (tests, or nothing was wrong). report: a short note for Ben - what happened, "
                     "what you tried, what you saw, what he should do.",
@@ -68,8 +72,10 @@ def _b64(data):
 
 
 class Agent:
-    def __init__(self, cfg: dict, robot: robot_io.Robot, ledger, data_dir: Path, robot_md: Path, site_md: Path):
+    def __init__(self, cfg: dict, robot: robot_io.Robot, ledger, data_dir: Path, robot_md: Path, site_md: Path,
+                 recordings_dir=None):
         self.cfg = cfg
+        self.recordings_dir = Path(recordings_dir) if recordings_dir else None   # recorder's, for before_frames
         self.robot = robot
         self.ledger = ledger
         self.dir = Path(data_dir) / "incidents"
@@ -175,7 +181,8 @@ class Agent:
                              "reason": (job or {}).get("abort_reason") or test_note, "test": test_note is not None,
                              "outcome": None, "usd": 0.0, "actions": 0}
             self.events = []
-        threading.Thread(target=self._run, args=(iid, job, test_note), daemon=True).start()
+        t_abort = time.time()
+        threading.Thread(target=self._run, args=(iid, job, test_note, t_abort), daemon=True).start()
         return True
 
     # --- one incident ---
@@ -232,8 +239,13 @@ class Agent:
                      f"{sum(1 for c in g.get('cells', []) if c[2])} obstacle cells within ~2 m.")
         return "\n".join(lines)
 
-    def _run(self, iid, job, test_note):
+    def _run(self, iid, job, test_note, t_abort=None):
         (self.dir / iid).mkdir(parents=True, exist_ok=True)
+        self._before = []
+        if test_note is None and t_abort is not None:
+            self._before = before_frames.save(self.recordings_dir, t_abort, self.dir / iid)
+            with self.lock:
+                self.incident["frames_before"] = len(self._before)
         pose = self.robot.pose()
         if pose and pose.get("lat") is not None:
             with self.lock:
@@ -286,7 +298,7 @@ class Agent:
             s = ((job or {}).get("resume_point") or {}).get("step") or {}
             intro = (f"Job '{self._job_name}' aborted at step {self._failed_index} "
                      f"({s.get('type')} {s.get('path') or s.get('heading_deg') or ''}): {job.get('abort_reason')}")
-            tools = list(TOOLS.values())
+            tools = [t for k, t in TOOLS.items() if k != "before_stop" or self._before]
         status = self._status_text()
         blocks, names = self._images("t00")
         self._event("start", text=intro, status=status, images=names)
@@ -366,6 +378,17 @@ class Agent:
                 self._last_images = names
                 pose = self.robot.pose()
                 return [{"type": "text", "text": f"Robot at {pose}." if pose else "No position."}] + blocks, False
+            if name == "before_stop":
+                picked = before_frames.pick(self._before)
+                if not picked:
+                    return [{"type": "text", "text": "No frames from before the stop were recorded."}], True
+                blocks = []
+                for fr in picked:
+                    jpg = (self.dir / self.incident["id"] / "before" / fr["file"]).read_bytes()
+                    blocks += [{"type": "text", "text": f"{fr['dt']:.1f} s before the stop was noticed:"},
+                               {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _b64(jpg)}}]
+                self._last_images = [f"before/{fr['file']}" for fr in picked]
+                return blocks, False
             if name == "status":
                 return [{"type": "text", "text": self._status_text()}], False
             if name == "turn_to":

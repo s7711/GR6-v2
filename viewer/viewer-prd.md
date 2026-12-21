@@ -227,6 +227,14 @@ whatever changed (cheap thanks to the cache). Drawing is shared
 layer styles: a background image placed by its bounds, filled polygons,
 and square cells coloured by age or value.
 
+**Click for details (2026-12-21):** clicking or tapping a thing (one
+that didn't drag) shows its fields in a box at the bottom left: an
+incident's job, outcome and report, a track's recording and jobs, a
+cell's value and time. Clicking empty map closes it. geomap.js
+`onClick`: the layer drawn on top wins (what you see is what you click),
+then the nearest point or line vertex within 12 px, or the cell the
+click is inside.
+
 ### First layers
 
 | Service | Layer | Kind | Written |

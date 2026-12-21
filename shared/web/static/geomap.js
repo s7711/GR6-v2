@@ -15,6 +15,10 @@
 //     Viewer page - hit is {layer, point} for whatever's nearest the
 //     mouse, or null; point is the exact object passed into setLayer,
 //     so it carries whatever extra fields the caller's points had
+//   map.onClick((hit) => { ... }); // 2026-12-21, viewer's Map page - a
+//     click or tap that didn't drag; hit is {layer, kind, point, line?}
+//     for the nearest point, line vertex or cell (style.lines/cells
+//     included, image layers not), or null
 //   Map-layer styles (2026-12-20, viewer's Map page): style.image,
 //     style.polygons, style.lines and style.cells - see draw() below.
 //
@@ -138,6 +142,7 @@ function createGeoMap(canvasEl, wrapperEl, zoomButtonsSelector) {
   let dragging = false;
   let lastPointerX = 0;
   let lastPointerY = 0;
+  let downX = 0, downY = 0;      // where the pointer went down - a click is a press that didn't move
 
   canvasEl.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0) return; // left-button/primary-touch only
@@ -147,6 +152,8 @@ function createGeoMap(canvasEl, wrapperEl, zoomButtonsSelector) {
     canvasEl.style.cursor = "grabbing";
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
+    downX = e.clientX;
+    downY = e.clientY;
     if (!center) {
       // Seed the override from whatever's actually showing right now
       // (current position, or a layer point via referencePoint's own
@@ -408,6 +415,48 @@ function createGeoMap(canvasEl, wrapperEl, zoomButtonsSelector) {
     return best;
   }
 
+  // For clicks: like findNearestPoint, but also line vertices
+  // (style.lines) and cells (style.cells, when the click is inside one),
+  // and the layer drawn on top (style.zIndex) wins - what you see is what
+  // you click; within a layer, the nearest. Image layers are skipped.
+  function findNearestThing(canvasX, canvasY, maxPixelDist = 12) {
+    if (!lastProjection) return null;
+    const { ref, metresPerPx, cx, cy } = lastProjection;
+    let best = null, bestZ = -Infinity, bestD = Infinity;
+    for (const name in layers) {
+      const { points, style } = layers[name];
+      if (style.image) continue;
+      const z = style.zIndex || 0;
+      if (z < bestZ) continue;
+      const consider = (p, hit, cellHalfPx = 0) => {
+        const off = offsetMetres(p.lat, p.lon, ref);
+        const dx = cx + off.east / metresPerPx - canvasX, dy = cy - off.north / metresPerPx - canvasY;
+        let d = Math.hypot(dx, dy);
+        if (cellHalfPx) {
+          const h = Math.max(cellHalfPx, 2);
+          if (Math.abs(dx) > h || Math.abs(dy) > h) return;
+          d = 0;
+        } else if (d > maxPixelDist) return;
+        if (z > bestZ || d < bestD) { best = hit; bestZ = z; bestD = d; }
+      };
+      for (const p of points) consider(p, { layer: name, kind: "point", point: p });
+      for (const line of style.lines || []) for (const p of line) consider(p, { layer: name, kind: "line", point: p, line });
+      if (style.cells) {
+        const halfPx = (style.cells.size_m || 0.1) / 2 / metresPerPx;
+        for (const p of style.cells.items || []) consider(p, { layer: name, kind: "cell", point: p }, halfPx);
+      }
+    }
+    return best;
+  }
+
+  function onClick(callback) {
+    canvasEl.addEventListener("pointerup", (e) => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;   // that was a drag
+      const rect = canvasEl.getBoundingClientRect();
+      callback(findNearestThing(e.clientX - rect.left, e.clientY - rect.top));
+    });
+  }
+
   // callback receives {layer, point} for the nearest plotted point
   // within range of the mouse, or null when the mouse isn't near
   // anything plotted (including on mouseleave).
@@ -421,5 +470,5 @@ function createGeoMap(canvasEl, wrapperEl, zoomButtonsSelector) {
 
   window.addEventListener("resize", resize);
 
-  return { setLayer, setCurrent, setCenter, setZoom, resize, draw, onHover };
+  return { setLayer, setCurrent, setCenter, setZoom, resize, draw, onHover, onClick };
 }

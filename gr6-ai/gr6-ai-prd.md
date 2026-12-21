@@ -80,6 +80,21 @@ boundary (for now) on the pool boundary. Other than that, let it fly."
 sent), `spend.jsonl`, `credits.json`, `state.json`, `boundary.json`,
 `site-notes.md`, `history/`.
 
+**Frames before the stop (2026-12-21, Ben):** when a real incident
+starts, the recorder's frames from the last 4 s (5 Hz, about 20) are
+copied into the incident's `before/` with `frames.json` (which recording,
+the abort time, each frame's seconds-before). They're archived with the
+incident for future obstacle-detector work. Claude doesn't get them
+unless it asks: the `before_stop` tool returns 3 of them spread over the
+window (offered only when frames were found). ROBOT.md now says: if the
+camera doesn't show what stopped the robot, back up 0.5 m and look, or
+use before_stop, before calling it a false detection (incident 155128
+gave up calling a real box a false detection - the box was below the
+camera's view at the stop).
+
+The archive copy is allusers `gr6/gr6-ai/` (incidents + history),
+updated when recordings are archived.
+
 ## First test (2026-12-20 15:10)
 
 Look-only test during the pool sweep: Haiku 5.5 described the camera

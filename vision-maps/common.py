@@ -82,6 +82,10 @@ DATASETS = {
     # The three 55-65 frame recordings between these two are the jam recovery and are left out.
     "pool3": {"recordings": ["261219_150258", "261219_151157", "261220_105826"],
               "note": "Both pool sweeps: 2026-12-19 (low sun, fading) and 2026-12-20 (late morning, sunny spells)"},
+    # Ben 2026-12-21: the sweeps plus the boundary approaches (good edge coverage); NOT the pot
+    # runs or the objects run. 261220_145908 (third sweep, objects removed) is the held-out test.
+    "pool4": {"recordings": ["261219_150258", "261219_151157", "261220_105826", "261220_103057", "261220_103751"],
+              "note": "pool3's sweeps + the 2026-12-20 boundary approaches (morning, partial cloud)"},
     "pool2": {"recordings": ["261219_150258", "261219_151157"],
               "note": "Pool sweep, four passes over the pool area, 2026-12-19 (low sun)"},
 }

@@ -12,6 +12,8 @@
     <span id="status" class="small text-body-secondary align-self-center bg-light bg-opacity-75 px-1 rounded"></span>
   </div>
   <div id="legend" class="position-absolute bottom-0 end-0 m-2 small bg-light bg-opacity-75 rounded px-2 py-1"></div>
+  <div id="details" class="position-absolute bottom-0 start-0 m-2 small bg-light border rounded shadow-sm px-2 py-1 d-none"
+       style="max-width: min(420px, 70%); max-height: 45%; overflow-y: auto;"></div>
 </div>
 
 <div class="offcanvas offcanvas-start" tabindex="-1" id="layer-panel" data-bs-scroll="true" data-bs-backdrop="false" style="width: 320px;">
@@ -207,14 +209,14 @@ function render(since) {
       legend.push(`<span style="display:inline-block;width:10px;height:10px;background:${l.color}"></span> ${escapeHtml(l.title)}`);
     }
     if (l.kind === "cells") {
-      const items = feats.map((f) => ({ lat: f.lat, lon: f.lon, t: f.t, v: f.v }));
+      const items = feats.map((f) => ({ lat: f.lat, lon: f.lon, t: f.t, v: f.v, layer: l }));
       map.setLayer(l.id, [], { ...base, cells: { size_m: l.cell_m || 0.1, items },
         colorFn: (p) => (scale ? valueColor(p.v, scale) : rgba(l.color, 0.85 * ageAlpha(p.t))) });
       return;
     }
     const lines = [], polys = [], points = [];
     for (const f of feats) {
-      if (f.line) lines.push(Object.assign(f.line.map(([lat, lon]) => ({ lat, lon })), { t: f.t }));
+      if (f.line) lines.push(Object.assign(f.line.map(([lat, lon]) => ({ lat, lon })), { t: f.t, feature: f }));
       else if (f.polygon) polys.push(f.polygon.map(([lat, lon]) => ({ lat, lon })));
       else if (f.lat !== undefined) points.push(f);
     }
@@ -230,6 +232,32 @@ function render(since) {
   if (!fitted) fit();
   map.draw();
 }
+
+// Click or tap a thing for its details (geomap.js onClick); click empty map to close.
+const detailsEl = document.getElementById("details");
+const HIDDEN_FIELDS = new Set(["lat", "lon", "line", "polygon", "points", "t", "t_end", "layer", "feature"]);
+function when(t) {
+  return t ? new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+}
+map.onClick((hit) => {
+  if (!hit) { detailsEl.classList.add("d-none"); return; }
+  const l = layerList.find((x) => x.id === hit.layer) || {};
+  const rows = [`<b>${escapeHtml(l.title || hit.layer)}</b>`];
+  if (hit.kind === "cell") {
+    const p = hit.point, sc = l.value;
+    if (p.v !== null && p.v !== undefined) rows.push(`${sc && sc.field ? escapeHtml(sc.field) + ": " : ""}${escapeHtml(Math.round(p.v * 1000) / 1000)}${sc && sc.unit ? " " + escapeHtml(sc.unit) : ""}`);
+    rows.push(when(p.t));
+  } else {
+    const f = hit.kind === "line" ? hit.line.feature || {} : hit.point;
+    rows.push(when(f.t) + (f.t_end ? " – " + new Date(f.t_end * 1000).toLocaleTimeString([], { timeStyle: "short" }) : ""));
+    for (const [k, v] of Object.entries(f)) {
+      if (HIDDEN_FIELDS.has(k) || v === null || v === undefined || v === "") continue;
+      rows.push(`<span class="text-body-secondary">${escapeHtml(k)}:</span> ${escapeHtml(Array.isArray(v) ? v.join(", ") : v)}`);
+    }
+  }
+  detailsEl.innerHTML = rows.filter(Boolean).join("<br>");
+  detailsEl.classList.remove("d-none");
+});
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

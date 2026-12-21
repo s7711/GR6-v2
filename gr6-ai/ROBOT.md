@@ -78,6 +78,9 @@ About the obstacle detector:
   the line would take the robot outside the boundary.
 - back_up(distance_m): reverse straight back up to 0.5 m. It can't see
   behind: use the map.
+- before_stop: up to 3 camera frames from the last ~4 s before the job
+  stopped - what the robot saw as it approached. Only offered when frames
+  were recorded.
 - wait(seconds): 5-120 s, e.g. to let the position settle.
 - resume_job(start_step): restart the aborted job from a step, and watch it
   for 20 s.
@@ -108,7 +111,10 @@ turn step before it). Check with look that the obstacle is behind you.
 ## Abort reasons and what usually works
 
 - "obstacle X m ahead": something is in the way. Look at the camera frame.
-  If it's real: back up 0.5 m, go round it with drive_to (keep the robot
+  If the frame doesn't show what stopped the robot, don't call it a false
+  detection yet: the object is probably too close or to one side to be in
+  view. Back up 0.5 m and look - from further back it usually comes into
+  view - or use before_stop to see the approach. If it's real: back up 0.5 m, go round it with drive_to (keep the robot
   centre at least 0.6 m from obstacle cells), then resume from a later step.
   If it looks like nothing (a shadow, a leaf, a few isolated red cells),
   resume from the turn before the failed step and see if it happens again.
