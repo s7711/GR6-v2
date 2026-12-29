@@ -20,6 +20,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared import events  # noqa: E402 - the manager's event log, see shared/events.py
 from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
@@ -524,8 +525,10 @@ def _held_when_lost(run, position, now):
     if change == "started":
         logging.warning("[navigate] Lost: horizontal accuracy %.2f m > %.2f m - holding %.0f s with zero-velocity updates",
                         acc, lost_hold.accuracy_m, lost_hold.hold_s)
+        events.note("navigate", "Navigate", f"xNAV accuracy {acc_txt} m - stopped and holding still", ok=False)
     elif change == "ended":
         logging.warning("[navigate] Accuracy back to %s m - resuming", acc_txt)
+        events.note("navigate", "Navigate", f"xNAV accuracy back to {acc_txt} m - carrying on", ok=True)
         return False
     elif change == "gave_up":
         run.abort_if_running(f"still lost after {lost_hold.max_cycles} holds of {lost_hold.hold_s:.0f}s "
@@ -559,6 +562,7 @@ def _stopped_for_obstacle(position, now):
                                 "stop_m": obstacle_stop.stop_m, "lat": position["lat"], "lon": position["lon"],
                                 "heading_deg": position["heading_deg"], "path_name": _current_path_name})
     logging.warning("[navigate] Obstacle stop: %s", reason)
+    events.note("navigate", "Navigate", f"obstacle stop: {reason}", ok=False)
     runner.abort_if_running(reason)
     return True
 
@@ -577,6 +581,7 @@ def _turn_blocked(run, target_heading_deg, position, now):
                                 # a turn job's turn isn't on a path; _current_path_name is the last path run
                                 "path_name": _current_path_name if run is runner else None})
     logging.warning("[navigate] Obstacle turn check: %s", reason)
+    events.note("navigate", "Navigate", f"obstacle stop before turning: {reason}", ok=False)
     run.abort_if_running(reason)
     return True
 
@@ -675,6 +680,10 @@ def _control_tick():
     if _control_loop_last_state == "running" and state != "running":
         _terminal_state_entered_at = time.time()
         _end_aruco_priority_if_active()
+        if _active_kind == "path":
+            st = runner.status()
+            _path_event_end("finished" if state == "stopped_ok" else f"aborted: {st.get('abort_reason')}",
+                            state == "stopped_ok")
     in_tail = (
         state not in ("idle", "running")
         and _terminal_state_entered_at is not None
@@ -1034,7 +1043,26 @@ def control_start():
         _active_kind = "path"
         _start_new_debug_log()
         _maybe_enter_aruco_priority()
+        _path_event_begin()
     return jsonify(result)
+
+
+# --- event log (shared/events.py): one section per path run. Only queues -
+# safe from the control loop. Turns aren't logged (every job has several).
+_path_event = None
+
+
+def _path_event_begin():
+    global _path_event
+    _path_event_end("replaced by a new run", None)
+    _path_event = events.begin("navigate", "Navigate", f"driving path '{_current_path_name}'", link="navigate:/")
+
+
+def _path_event_end(outcome, ok):
+    global _path_event
+    if _path_event:
+        events.end(_path_event, "navigate", outcome, ok)
+        _path_event = None
 
 
 @app.route("/control/turn", methods=["POST"])
@@ -1068,6 +1096,7 @@ def control_stop():
     turn_runner.stop()
     jog_mover.release()
     _end_aruco_priority_if_active()
+    _path_event_end("stopped", None)
     return "", 204
 
 
@@ -1103,6 +1132,8 @@ def control_obstacle_stop():
                 abort(400)
             obstacle_stop.stop_m = stop_m
         logging.warning("[navigate] Obstacle stop %s (%.2f m)", "on" if obstacle_stop.enabled else "off", obstacle_stop.stop_m)
+        events.note("navigate", str(body.get("by") or "User"),
+                    f"obstacle stop {'on' if obstacle_stop.enabled else 'off'} ({obstacle_stop.stop_m:.2f} m)")
     return jsonify(obstacle_stop.status())
 
 
@@ -1155,6 +1186,7 @@ register_pages(
 
 if __name__ == "__main__":
     _sweep_old_debug_logs()
+    events.start("navigate")
     nav_client.start()
     drive_client.start()
     threading.Thread(target=_control_loop, daemon=True).start()

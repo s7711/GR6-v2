@@ -26,6 +26,7 @@ import robot_io
 import sys  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.layers import Layer  # noqa: E402 - map layers, see viewer/viewer-prd.md
+from shared import events as event_log  # noqa: E402 - the manager's event log, see shared/events.py
 
 POLL_S = 1.0
 JOB_WINDOW_S = 7200          # max_incidents_per_job counts incidents within this
@@ -253,8 +254,12 @@ class Agent:
             with self.lock:
                 self.incident.update(lat=pose["lat"], lon=pose["lon"])
         self._job_name = (job or {}).get("job_name")
+        self._resumed = False
         self._failed_index = ((job or {}).get("resume_point") or {}).get("step_index")
         self._path_ne = None
+        what = (f"stepping in: '{self._job_name}' stopped - {(job or {}).get('abort_reason')}" if job
+                else f"test: {test_note}")
+        section = event_log.begin("gr6-ai", "GR6-AI", what, link="gr6-ai:/pages/live")
         try:
             if self._job_name and self._failed_index is not None:
                 steps = self.robot.job_steps(self._job_name)
@@ -270,10 +275,37 @@ class Agent:
             with self.lock:
                 summary = dict(self.incident)
                 self.incident = None
+            outcome = summary.get("outcome") or "ended"
+            event_log.end(section, "gr6-ai", f"{outcome.replace('_', ' ')}: {summary.get('report') or ''}"[:300].rstrip(": "),
+                          {"recovered": True, "gave_up": False}.get(outcome))
             (self.dir / iid / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
             feat = _layer_feature(summary)
             if feat:
                 self.layer.append(feat)
+
+    def _taken_over(self):
+        """The job another controller (the planner, Ben) started since the
+        abort, or None. GR6-AI and the planner both acted on one abort on
+        2026-12-29: GR6-AI backed up in the middle of the planner's leave and
+        then restarted its fill job over it. The robot is GR6-AI's only while
+        jobs still shows the aborted job (or GR6-AI's own move job, or the
+        job GR6-AI itself resumed)."""
+        st = self.robot.job_status()
+        name = st.get("job_name")
+        if name not in (self._job_name, robot_io.MOVE_JOB):
+            return name
+        if st.get("state") == "running" and name == self._job_name and not self._resumed:
+            return name
+        return None
+
+    def _stand_down(self):
+        """Finishes the incident if another controller has taken over."""
+        name = self._taken_over()
+        if name is None:
+            return False
+        self._finish("nothing_to_do", f"Stood down: '{name}' was started by another controller "
+                                      "(the planner or Ben) - the robot isn't mine to move.")
+        return True
 
     def _finish(self, outcome, report):
         with self.lock:
@@ -309,6 +341,8 @@ class Agent:
         max_actions = cfg.get("max_actions_per_incident", 20)
         system = self._system()
         for turn in range(1, max_actions + 6):
+            if test_note is None and self._stand_down():
+                return
             limit = cfg.get("daily_spend_limit_usd", 1.0)
             if self.ledger.spent_on(datetime.date.today()) >= limit:
                 self._finish("gave_up", f"Daily spend limit (${limit:.2f}) reached - stopped before asking Claude again.")
@@ -359,6 +393,8 @@ class Agent:
                     self._finish(u.input.get("outcome", "gave_up"), u.input.get("report", ""))
                     return
                 content, is_error = self._do(u.name, u.input, turn, max_actions)
+                if self.incident.get("outcome"):
+                    return
                 shown = [c.get("text") for c in content if c.get("type") == "text"]
                 self._event("result", name=u.name, text="\n".join(shown), error=is_error,
                             images=getattr(self, "_last_images", []))
@@ -369,6 +405,8 @@ class Agent:
     def _do(self, name, args, turn, max_actions):
         self._last_images = []
         if name in MOVE_TOOLS:
+            if self._stand_down():
+                return [{"type": "text", "text": "Another controller has taken over - stood down."}], True
             with self.lock:
                 self.incident["actions"] += 1
                 n = self.incident["actions"]
@@ -409,6 +447,7 @@ class Agent:
                 if not self._job_name:
                     return [{"type": "text", "text": "No job to resume."}], True
                 ok, text = self.robot.resume_job(self._job_name, args["start_step"])
+                self._resumed = self._resumed or ok
                 return [{"type": "text", "text": text}], not ok
         except Exception as e:
             return [{"type": "text", "text": f"{name} failed: {type(e).__name__}: {e}"}], True

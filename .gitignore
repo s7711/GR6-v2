@@ -7,6 +7,7 @@ config.yaml
 
 # Runtime-generated, device-specific — not source
 manager/config-backup/
+manager/data/
 oxts-nav/xnav-config/
 *.log
 

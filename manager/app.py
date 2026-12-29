@@ -20,10 +20,13 @@ import yaml
 from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 from flask_sock import Sock
 
+import events as events_module
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import CONFIG_PATH, load_config  # noqa: E402
 from shared.machines import machines, peer_url, runs_here, this_machine  # noqa: E402 - see shared/machines.py
 from shared.sysstats import snapshot as sysstats_snapshot  # noqa: E402
+from shared.queued_writer import QueuedWriter  # noqa: E402
 from shared.web import manager_url, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
 ALLOWED_ACTIONS = {"start", "stop", "restart"}
@@ -34,6 +37,10 @@ CONFIG_BACKUP_DIR = Path(__file__).resolve().parent / "config-backup"
 JOURNAL_LINES = 200
 BSSID_NAMES = load_config()["services"]["network"].get("bssid_names") or {}  # the header's "Wifi(K)" access-point letter - see shared/sysstats.py read_wifi_ap
 POWER_OFF_DELAY_S = 20  # gives the Pi's own clean shutdown this long before the pico physically cuts power - see drive-prd.md
+
+EVENTS_DIR = Path(__file__).resolve().parent / "data" / "events"  # LAN only - see events.py
+events_writer = QueuedWriter("manager-events")
+event_log = events_module.EventLog(EVENTS_DIR, events_writer)
 
 app = Flask(__name__)
 use_shared_templates(app)
@@ -111,6 +118,36 @@ def home():
             }
         )
     return render_template("home.html", tiles=tiles, current_slug="home")
+
+
+@app.route("/events")
+def events_page():
+    return render_template("events.html", current_slug="events", days=event_log.days())
+
+
+@app.route("/api/events", methods=["GET"])
+def events_get():
+    """?day=YYMMDD (default today) &after=seq (only newer entries)."""
+    day = request.args.get("day") or None
+    if day is not None and not (len(day) == 6 and day.isdigit()):
+        abort(400)
+    d = event_log.get(day, int(request.args.get("after") or 0))
+    browser_host = request.host.split(":")[0]
+    known = services()
+    out = []
+    for e in d["entries"]:
+        svc, sep, path = (e.get("link") or "").partition(":/")
+        out.append({**e, "link": service_url(browser_host, svc) + "/" + path} if sep and svc in known else e)
+    return jsonify({**d, "entries": out})
+
+
+@app.route("/api/events", methods=["POST"])
+def events_post():
+    """One event from a service - see shared/events.py."""
+    ev = request.get_json(force=True, silent=True)
+    if not isinstance(ev, dict):
+        return jsonify({"ok": False, "reason": "expected a JSON object"}), 400
+    return jsonify(event_log.add(ev))
 
 
 @app.route("/services")
@@ -309,6 +346,7 @@ def ws_system(ws):
 
 if __name__ == "__main__":
     cfg = load_config()["services"]["manager"]
+    events_writer.start()
     threading.Thread(target=_sysstats_sampler_loop, daemon=True).start()
     # threaded=True — see oxts-nav/app.py's app.run() comment. Every
     # service's shared header holds open its own /ws/system connection

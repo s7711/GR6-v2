@@ -20,6 +20,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared import events  # noqa: E402 - the manager's event log, see shared/events.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.geodesy import lla_to_ned, ned_to_lla  # noqa: E402
 from shared.rotating_jsonl_log import RotatingJsonlLog  # noqa: E402
@@ -358,6 +359,7 @@ def api_scale_factor_map():
 def gad_switch_route():
     payload = request.get_json(force=True)
     gad_switch.set_enabled(bool(payload["enabled"]))
+    events.note("wheelspeed", str(payload.get("by") or "User"), f"wheelspeed GAD {'on' if payload['enabled'] else 'off'}")
     return jsonify({"enabled": gad_switch.enabled()})
 
 
@@ -383,6 +385,7 @@ if __name__ == "__main__":
     drive_client.start()
     nav_client.start()
     log.start()
+    events.start()
     _load_scale_factor_map()
     _write_scale_factor_layer()  # so the layer exists before the first save
     threading.Thread(target=_update_loop, daemon=True).start()

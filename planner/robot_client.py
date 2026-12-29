@@ -24,6 +24,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 from shared.feed_client import FeedClient  # noqa: E402
+from shared import events  # noqa: E402 - the manager's event log, see shared/events.py
 from shared.machines import peer_url  # noqa: E402
 import routes  # noqa: E402
 import target as target_mod  # noqa: E402
@@ -34,10 +35,38 @@ JOB_TIMEOUT_S = 600
 q = lambda s: requests.utils.quote(s, safe="")  # noqa: E731
 
 
+MARK_AIM = True      # draw the Add-plant page's aiming circle on the reference (FIND.md says why)
+_aim_cache = {}
+
+
+def aim_marked(jpeg):
+    """The reference photo with the Add-plant page's dashed circle drawn where
+    the person aimed it (centre, 65% down, radius 18% of the short side -
+    add-plant.html fitView). With two similar pots in the photo Haiku matched
+    the wrong one (12-29 13:56, Heather pot 1); with the circle it picks the
+    aimed one."""
+    key = hash(jpeg)
+    if key not in _aim_cache:
+        import cv2
+        import numpy as np
+        im = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if im is None:
+            return jpeg
+        h, w = im.shape[:2]
+        r, c, t = int(0.18 * min(w, h)), (w // 2, int(0.65 * h)), max(3, int(0.012 * min(w, h)))
+        for a in range(0, 360, 20):
+            cv2.ellipse(im, c, (r, r), 0, a, a + 12, (255, 255, 255), t)
+            cv2.ellipse(im, c, (r, r), 0, a + 12, a + 20, (0, 0, 0), t)
+        ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        _aim_cache.clear()
+        _aim_cache[key] = buf.tobytes() if ok else jpeg
+    return _aim_cache[key]
+
+
 class Robot:
     def __init__(self, cfg):
         s = cfg["services"]
-        self.urls = {n: peer_url(n) for n in ("navigate", "jobs", "camera", "gr6-ai") if n in s}
+        self.urls = {n: peer_url(n) for n in ("navigate", "jobs", "camera", "gr6-ai", "planner") if n in s}
         self.nav = FeedClient(s["oxts-nav"]["nav_feed_socket"], default={"nav": {}, "status": {}})
         self.nav.start()
         ext = s["aruco"]["camera_extrinsics"]
@@ -86,7 +115,9 @@ class Robot:
         n1 = self.nav_record()
         return jpeg, n0, n1
 
-    def find(self, reference_jpeg, frame_jpeg, name=""):
+    def find(self, reference_jpeg, frame_jpeg, name="", mark_aim=None):
+        if mark_aim if mark_aim is not None else MARK_AIM:
+            reference_jpeg = aim_marked(reference_jpeg)
         r = requests.post(self.urls["gr6-ai"] + "/api/find", timeout=120,
                           files={"reference": ("ref.jpg", reference_jpeg, "image/jpeg"),
                                  "frame": ("frame.jpg", frame_jpeg, "image/jpeg")},
@@ -125,7 +156,7 @@ class Robot:
 
     def obstacle_stop(self, enabled=None):
         if enabled is not None:
-            requests.post(self.urls["navigate"] + "/control/obstacle-stop", json={"enabled": bool(enabled)},
+            requests.post(self.urls["navigate"] + "/control/obstacle-stop", json={"enabled": bool(enabled), "by": BY},
                           timeout=HTTP_TIMEOUT_S)
         return requests.get(self.urls["navigate"] + "/control/obstacle-stop", timeout=HTTP_TIMEOUT_S).json()
 
@@ -139,7 +170,8 @@ class Robot:
         r = requests.post(self.urls["jobs"] + "/api/jobs/" + q(name), json={"steps": steps}, timeout=HTTP_TIMEOUT_S)
         if not r.ok:
             return {"state": "failed_to_save", "abort_reason": f"HTTP {r.status_code}"}
-        st = requests.post(self.urls["jobs"] + "/control/start", json={"name": name}, timeout=HTTP_TIMEOUT_S).json()
+        st = requests.post(self.urls["jobs"] + "/control/start", json={"name": name, "by": BY},
+                           timeout=HTTP_TIMEOUT_S).json()
         if st.get("ok") is False:
             return {"state": "refused", "abort_reason": st.get("reason")}
         t0 = time.time()
@@ -150,7 +182,7 @@ class Robot:
                 on_tick(st)
             if st.get("state") != "running":
                 return st
-        requests.post(self.urls["jobs"] + "/control/stop", timeout=HTTP_TIMEOUT_S)
+        requests.post(self.urls["jobs"] + "/control/stop", json={"by": BY}, timeout=HTTP_TIMEOUT_S)
         return {"state": "timeout", "abort_reason": f"longer than {timeout_s} s - stopped"}
 
     def clear_navigate(self):
@@ -159,6 +191,22 @@ class Robot:
             requests.post(self.urls["navigate"] + "/control/stop", timeout=HTTP_TIMEOUT_S)
         except requests.RequestException:
             pass
+
+
+BY = "Planner"                # who the planner's jobs say asked for them, in the event log
+
+
+def step_event(who, text, fn, *args, **kw):
+    """Runs fn (returning (ok, text)) as one section of the event log."""
+    sid = events.begin("planner-cli", who, text)
+    try:
+        res = fn(*args, **kw)
+    except BaseException as e:
+        events.end(sid, "planner-cli", f"failed: {type(e).__name__}: {e}", False)
+        raise
+    ok, msg = res if isinstance(res, tuple) and len(res) == 2 else (bool(res), str(res))
+    events.end(sid, "planner-cli", str(msg)[:300], bool(ok))
+    return res
 
 
 ROUTE_OBSTACLE_STOP = False   # on the safe routes: navigate's own default (off) - see planner-prd.md "Obstacle stop"
@@ -228,11 +276,12 @@ def search(robot, reference_jpeg, name="", save_dir=None):
     return res
 
 
-def logger(out):
-    """log() for approach(): looks are saved (frame + json), the rest printed."""
+def logger(out, pid=None):
+    """log() for approach(): looks are saved (frame + json, with the plant's
+    id for its history), the rest printed."""
     def log(d):
         if "jpeg" in d:
-            _save_look(out, d)
+            _save_look(out, {**d, "plant_id": pid} if pid else d)
         else:
             print(json.dumps(d, default=str), flush=True)
     return log
@@ -256,9 +305,12 @@ def ne_to_ll(origin, ne):
     return (origin[0] + ne[0] / 111319.49, origin[1] + ne[1] / (111319.49 * k))
 
 
-def drive_direct(robot, goal, name="planner park", speed=trips.SLOW_SPEED_MPS, final_heading=None):
+def drive_direct(robot, goal, name="planner park", speed=trips.SLOW_SPEED_MPS, final_heading=None,
+                 obstacle_stop=True):
     """Straight from here to goal (lat, lon), off the safe routes - only for
-    the last metre or two beside a target the camera has just seen."""
+    the last metre or two beside a target the camera has just seen. The
+    obstacle stop is set as asked (it used to be forced on here, which
+    silently undid the park retries' "stop off" - found 2026-12-29)."""
     p = robot.pose()
     here = (p["lat"], p["lon"])
     steps = []
@@ -272,7 +324,7 @@ def drive_direct(robot, goal, name="planner park", speed=trips.SLOW_SPEED_MPS, f
         steps.append({"type": "turn_to_heading", "heading_deg": round(final_heading % 360, 1), "tolerance_deg": 5.0})
     if not steps:
         return True, "already there"
-    robot.obstacle_stop(True)
+    robot.obstacle_stop(obstacle_stop)
     st = robot.run_job(name, steps)
     p2 = robot.pose()
     return st.get("state") == "stopped_ok", f"{st.get('state')} {st.get('abort_reason') or ''} - now {trips.distance_m((p2['lat'], p2['lon']), goal):.2f} m from goal, heading {p2['heading_deg']:.1f}"
@@ -418,6 +470,11 @@ def approach(robot, ref, name, landing_m, log=print, prior=None):
     def clean_fix(start=None):
         g, res = fix(robot, ref, name, log, start=start)
         if g is None:
+            # say why: 12-29 14:14 Pool daisy 2 - all three close looks dropped
+            # silently and the fix stayed on two far looks aimed at the next plant
+            f = (res or {}).get("find") or {}
+            log({"look_not_used": "no ground point" if not (res or {}).get("ground") else "cut off by the frame edge",
+                 "box": f.get("box"), "base_y": f.get("base_y")})
             return None
         c = target_mod.centre_fix(robot.cam, res["find"], g, res["nav"])
         looks.append(c)
@@ -471,9 +528,8 @@ def approach(robot, ref, name, landing_m, log=print, prior=None):
         # a small turn refused for a cell at/inside the footprint: a false cell (low-sun
         # shadow, stones) - 12-29, Ben: obstacle stop may be switched off for now
         log({"obstacle_stop_off_for_park": text, "obstacles": robot.obstacle_stop()})
-        robot.obstacle_stop(False)
         try:
-            ok, text = drive_direct(robot, P)
+            ok, text = drive_direct(robot, P, obstacle_stop=False)
         finally:
             robot.obstacle_stop(True)
         log({"drive_to_park_no_stop": text})
@@ -487,9 +543,8 @@ def approach(robot, ref, name, landing_m, log=print, prior=None):
             # a big plant's own leaves are inside the stop distance of its park point
             # (12-29 Pool daisy 3, three times ~0.5 m short) - the park point is still
             # 1.2 m from its centre, so creep the rest with the stop off
-            robot.obstacle_stop(False)
             try:
-                ok, text = drive_direct(robot, P)
+                ok, text = drive_direct(robot, P, obstacle_stop=False)
             finally:
                 robot.obstacle_stop(True)
             log({"park_creep_no_stop": text})
@@ -674,7 +729,7 @@ def visit(robot, store, pid, pcfg):
     plant = store.get(pid)
     t = plant.get("found") or plant.get("target")
     ok, info = approach(robot, store.photo_path(pid).read_bytes(), plant.get("name", ""), pcfg["spout_landing_m"],
-                        logger(HERE / "data" / "looks"),
+                        logger(HERE / "data" / "looks", pid),
                         prior=(t["lat"], t["lon"], float(t.get("sigma_m", 1.0))) if t else None)
     print("APPROACH", ok, json.dumps({k: v for k, v in info.items() if k != "looks"}, default=str), flush=True)
     if not ok:
@@ -711,10 +766,69 @@ def visit(robot, store, pid, pcfg):
     ok = st.get("state") == "stopped_ok"
     store.add_visit(pid, {"outcome": "watered" if ok else "failed", "why": st.get("abort_reason"),
                           "litres": float(plant.get("amount_l", 1.0)), "pumped": False,
-                          "park_heading_deg": round(info["park_heading"], 1)},
+                          "park_heading_deg": round(info["park_heading"], 1),
+                          "park": [float(x) for x in info["park"]] if info.get("park") else None},
                     photo=photo, found={"lat": g["lat"], "lon": g["lon"], "sigma_m": g["sigma_m"],
                                         "height_m": float(g.get("height_m") or 0)})
+    if "planner" in robot.urls:                  # the map's Plants layer shows the new fix
+        try:
+            requests.post(robot.urls["planner"] + "/api/publish", timeout=HTTP_TIMEOUT_S)
+        except requests.RequestException as e:
+            print("couldn't ask the planner to republish:", e, flush=True)
     return ok, "watered" if ok else str(st.get("abort_reason"))
+
+
+ORBIT_RINGS_M = (3.5, 2.5, 1.5)     # data run: look from these distances...
+ORBIT_STEP_DEG = 45             # ...every this many degrees round the plant
+ORBIT_SNAP_M = 0.4              # a viewpoint moves at most this far onto driven ground
+ORBIT_MIN_APART_M = 0.5         # two viewpoints closer than this are one
+
+
+def orbit_views(cor, centre, start_bearing, rings=ORBIT_RINGS_M, step=ORBIT_STEP_DEG):
+    """Viewpoints all round a plant on ground the robot has driven: for
+    each bearing (from start_bearing round), each ring distance, the
+    nearest driven cell if it's within ORBIT_SNAP_M and still 1-4 m from
+    the plant. Returns [(lat, lon, ring_m, bearing_deg)]."""
+    origin = centre
+    out = []
+    for k in range(int(round(360 / step))):
+        b = (start_bearing + k * step) % 360
+        for r in rings:
+            vp = ne_to_ll(origin, (r * math.cos(math.radians(b)), r * math.sin(math.radians(b))))
+            rc, d = cor.nearest_inside(cor.cell(*vp), ORBIT_SNAP_M)
+            if rc is None:
+                continue
+            ll = cor.cell_latlon(rc)
+            if not 1.0 <= trips.distance_m(ll, centre) <= 4.0:
+                continue
+            if any(trips.distance_m(ll, o[:2]) < ORBIT_MIN_APART_M for o in out):
+                continue
+            out.append((ll[0], ll[1], r, b))
+    return out
+
+
+def orbit(robot, ref, name, centre, log=print):
+    """Data run (2026-12-29, Ben): look at a plant from all round, near and
+    far, to find out afterwards which looks give good fixes. Moves over the
+    safe routes only; a viewpoint it can't reach is looked from wherever it
+    stopped. Every look is saved with the plant's id."""
+    cor = routes.Corridor.load(HERE / "data" / "routes" / "corridor.npz")
+    p = robot.pose()
+    views = orbit_views(cor, centre, trips.bearing_deg(centre, (p["lat"], p["lon"])))
+    log({"orbit_views": len(views)})
+    done = []
+    for lat, lon, r, b in views:
+        ok, text = goto(robot, (lat, lon), trips.bearing_deg((lat, lon), centre), name="planner orbit")
+        p = robot.pose()
+        here = (p["lat"], p["lon"])
+        log({"orbit_to": text, "ring_m": r, "bearing_deg": b})
+        if any(trips.distance_m(here, d) < 0.2 for d in done):
+            continue                                   # stuck where the last look was taken
+        if not ok:
+            turn(robot, trips.bearing_deg(here, centre))
+        log(robot.look(ref, name))
+        done.append(here)
+    return len(done)
 
 
 def _cfg():
@@ -724,6 +838,17 @@ def _cfg():
 if __name__ == "__main__":
     robot = Robot(_cfg())
     cmd = sys.argv[1]
+    events.start("planner-cli")         # also closes sections a killed earlier run left open
+    WHO = "Claude"                      # this command line is how Claude drives the planner
+    _name = {}
+
+    def plant_name(pid):
+        if pid not in _name:
+            try:
+                _name[pid] = yaml.safe_load((HERE / "data" / "plants" / pid / "plant.yaml").read_text()).get("name") or pid
+            except OSError:
+                _name[pid] = pid
+        return _name[pid]
     if cmd == "pose":
         print(json.dumps(robot.pose()))
     elif cmd == "look":
@@ -754,9 +879,32 @@ if __name__ == "__main__":
         ok, info = approach(robot, (d / "photo.jpg").read_bytes(), plant.get("name", ""), landing,
                             logger(HERE / "data" / "looks"))
         print("APPROACH", ok, json.dumps(info, default=str))
+    elif cmd == "orbit":
+        # orbit <pid>: from the waterbutt, round the plant looking, then back to dock
+        pid = sys.argv[2]
+        pcfg = _cfg()["services"]["planner"]
+        import plants as plants_mod
+        pl = plants_mod.PlantStore(HERE / "data").get(pid)
+        t = pl.get("found") or pl["target"]
+        top = events.begin("planner-cli", WHO, f"looking at {plant_name(pid)} from all round")
+        ok, text = step_event(BY, f"leaving the waterbutt for {plant_name(pid)}", leave_and_route, robot, pcfg, (t["lat"], t["lon"]))
+        print("LEAVE+ROUTE", ok, text, flush=True)
+        n = 0
+        if ok:
+            def go_round():
+                k = orbit(robot, (HERE / "data" / "plants" / pid / "photo.jpg").read_bytes(), pl.get("name", ""),
+                          (t["lat"], t["lon"]), logger(HERE / "data" / "looks", pid))
+                return True, f"{k} looks"
+            n = step_event(BY, f"orbiting {plant_name(pid)}", go_round)[1]
+            print("ORBIT", n, flush=True)
+        robot.back_up(0.3)
+        res = step_event(BY, "back to the waterbutt", dock_and_fill, robot, pcfg)
+        print("DOCK", res, flush=True)
+        events.end(top, "planner-cli", f"{n or 'no looks'}; {res[1]}", bool(ok and res[0]))
     elif cmd == "visit":
         import plants as plants_mod
-        print(visit(robot, plants_mod.PlantStore(HERE / "data"), sys.argv[2], _cfg()["services"]["planner"]))
+        print(step_event(WHO, f"finding and parking at {plant_name(sys.argv[2])}", visit,
+                         robot, plants_mod.PlantStore(HERE / "data"), sys.argv[2], _cfg()["services"]["planner"]))
     elif cmd == "trip":
         # the whole thing, from docked at the waterbutt, stopping at the first failure
         import plants as plants_mod
@@ -774,15 +922,19 @@ if __name__ == "__main__":
                 ot = o.get("found") or o["target"]
                 b = trips.bearing_deg((t["lat"], t["lon"]), (ot["lat"], ot["lon"]))
             from_side = (b, float(sys.argv[4]) if len(sys.argv) > 4 else 3.0)
-        ok, text = leave_and_route(robot, pcfg, (t["lat"], t["lon"]), approach=from_side)
+        name = plant_name(sys.argv[2])
+        top = events.begin("planner-cli", WHO, f"trip to {name}", link=f"planner:/pages/history?plant={sys.argv[2]}")
+        ok, text = step_event(BY, f"leaving the waterbutt, driving to {name}", leave_and_route,
+                              robot, pcfg, (t["lat"], t["lon"]), approach=from_side)
         print("LEAVE+ROUTE", ok, text, flush=True)
         if ok:
-            ok, text = visit(robot, store, sys.argv[2], pcfg)
+            ok, text = step_event(BY, f"finding and parking at {name}", visit, robot, store, sys.argv[2], pcfg)
             print("VISIT", ok, text, flush=True)
         if ok:
             robot.back_up(0.3)              # it ends facing the target ~1.2 m away: room to turn
-            ok, text = dock_and_fill(robot, pcfg)
+            ok, text = step_event(BY, "back to the waterbutt to fill", dock_and_fill, robot, pcfg)
             print("DOCK+FILL", ok, text, flush=True)
+        events.end(top, "planner-cli", "done" if ok else f"stopped: {text}"[:300], ok)
         print("TRIP", "ok" if ok else "stopped")
     elif cmd == "fill":
         robot.obstacle_stop(False)
@@ -793,7 +945,7 @@ if __name__ == "__main__":
     elif cmd in ("dock", "leave-route"):
         pcfg = _cfg()["services"]["planner"]
         if cmd == "dock":
-            print(dock_and_fill(robot, pcfg))
+            print(step_event(WHO, "back to the waterbutt to fill", dock_and_fill, robot, pcfg))
         else:
             import plants as plants_mod
             pl = plants_mod.PlantStore(HERE / "data").get(sys.argv[2])

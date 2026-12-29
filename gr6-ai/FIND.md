@@ -13,6 +13,11 @@ You get two pictures:
    further away, partly hidden, or in different light. Pixel (0, 0) is the
    top-left corner; x goes right, y goes down.
 
+If the reference photo has a **dashed circle** drawn on it, the person aimed
+that circle at the thing when they took the photo: the thing is the one in or
+nearest the circle (often just above it, standing on the ground), not a
+similar one beside it. Match the robot's view against that one.
+
 Say whether **the same thing** as in the reference photo is in the robot's
 frame. Not just something of the same kind: if there are two buckets, pick
 the one that matches the reference (colour, shape, what's beside it, what's

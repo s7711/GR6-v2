@@ -36,7 +36,7 @@
         <table class="table table-sm mb-0">
           <tbody>
             <tr><th scope="row">Job</th><td><span id="stat-job_name">—</span></td></tr>
-            <tr><th scope="row">State</th><td><span id="stat-state">—</span> <span id="stat-abort_reason" class="text-danger small"></span></td></tr>
+            <tr><th scope="row">State</th><td><span id="stat-state">—</span> <span id="stat-abort_reason" class="text-danger small"></span><span id="stat-navigate_hold" class="text-warning-emphasis small"></span></td></tr>
             <tr><th scope="row">Step</th><td><span id="stat-current_step_index">—</span> / <span id="stat-step_count">—</span> <span id="stat-step-desc" class="text-body-secondary small"></span></td></tr>
           </tbody>
         </table>
@@ -223,6 +223,11 @@ let wasRunning = false;
 
 connectWs("/ws/jobs", (msg) => {
   fillFields("stat-", msg);
+  // navigate holding the current path or turn (GNSS rejected, or lost):
+  // still "running", but say why it isn't moving - navigate's Run page does the same
+  if (msg.state === "running" && msg.navigate_hold) {
+    document.getElementById("stat-state").textContent = "waiting for navigation";
+  }
   showResume(msg);
   document.getElementById("stat-step-desc").textContent = stepDescription(msg.current_step_index);
   // Same reasoning as navigate's own Run page: jogging while a step is

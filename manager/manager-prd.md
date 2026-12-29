@@ -193,6 +193,46 @@ No "power on" counterpart — once a shutdown is underway there's no way
 to send a "cancel"/"power on" command back, so there's nothing
 meaningful to build there.
 
+## Events (added 2026-12-29)
+
+One place to see what the robot has been doing, by whom, and how it went - as
+a hierarchy rather than a flat list (Ben's design). The manager owns it
+because it's the one service that always runs.
+
+- **Sections and notes.** A *section* is something being done ("User started
+  job 'Fill with water'", "GR6-AI stepping in: ...", "Claude trip to Pool daisy
+  1"): opened, then closed with an outcome and an ok/failed/neutral flag. A
+  *note* is a one-off ("wheelspeed GAD off", "fill refused - QC: ...").
+- **Nobody assigns levels.** The manager keeps one stack of open sections; a
+  new section or note goes inside the innermost one (the robot does one thing at
+  a time). Depth comes from nesting; the page lists everything deeper than 5
+  flat at level 5.
+- **Closing.** Only the service that opened a section can close it. Closing
+  also closes anything the *same* service left open inside it ("ended without a
+  result"); other services' sections carry on - GR6-AI finishes its incident
+  while the job it resumed is still running. A service that restarts closes
+  what it left open (shared/events.py `start(source)`).
+- **Never slows the robot.** Services send through shared/events.py: one
+  background thread, 1 s timeout, dropped if the manager can't be reached.
+  Nothing is sent until `start()`, so unit tests never write to the real log.
+- **Storage.** `manager/data/events/YYMMDD.jsonl`, one entry per line, written
+  through a QueuedWriter; kept indefinitely (tiny). LAN only - never committed.
+  The open-section stack is rebuilt from today's file when the manager restarts.
+- **API.** `POST /api/events` - one event, `{"kind": begin|end|note, ...}`
+  (see shared/events.py). `GET /api/events?day=YYMMDD&after=seq` - entries
+  newer than `seq`, plus the open section ids. Links are sent as
+  `"service:/path"` and turned into that service's URL here.
+- **Page** `/events`: level 1 newest at the top; inside a section, oldest
+  first. Running sections open, finished ones closed; polls every 2 s.
+- **Who's wired (first set).** jobs (each run, with who asked - a page, the
+  planner, GR6-AI; watering; steps that went wrong), navigate (each path run;
+  obstacle stops; the lost hold - xNAV accuracy - starting and ending; obstacle
+  stop switched), GR6-AI (each incident), the planner command line (trips,
+  orbits, docking, each with its parts), waterbutt (fills, QC refusals),
+  wheelspeed (GAD switch), vision-maps (live on/off). No separate monitors:
+  events come from where each service already notices things. More get added
+  as they're wanted.
+
 ## Testing Decisions
 
 - Test the Flask routes for start/stop/restart against a couple of

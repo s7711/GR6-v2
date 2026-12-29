@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from plants import PlantStore, estimate_target
+import json
+
+from plants import PlantStore, estimate_target, history
 
 JPEG = b"\xff\xd8fake"
 DEFAULTS = {"amount_l": 1.0}
@@ -62,6 +64,69 @@ class StoreTest(unittest.TestCase):
         for pid in ("../x", "", "abc", "261227_120000/../../etc"):
             with self.assertRaises(KeyError):
                 self.store.get(pid)
+
+    def _plant_with_visits(self):
+        p = self.store.create(JPEG, b"", {"name": "Daisy", "lat": "52", "lon": "-1", "heading_deg": "90"}, DEFAULTS, 2.0)
+        self.store.add_visit(p["id"], {"outcome": "watered", "litres": 1.0, "park": [52.0, -1.00001]}, photo=JPEG,
+                             found={"lat": 52.00001, "lon": -1.0, "sigma_m": 0.05})
+        p = self.store.add_visit(p["id"], {"outcome": "watered", "litres": 1.0},
+                                 found={"lat": 52.00005, "lon": -1.0, "sigma_m": 0.04})
+        return p
+
+    def test_every_fix_is_kept_and_the_newest_is_the_best_guess(self):
+        p = self._plant_with_visits()
+        self.assertEqual(p["found"]["lat"], 52.00005)
+        self.assertEqual([v["found"]["lat"] for v in p["visits"]], [52.00001, 52.00005])
+        photo = p["visits"][0]["photo"]
+        self.assertTrue(self.store.visit_photo_path(p["id"], photo).is_file())
+        with self.assertRaises(KeyError):
+            self.store.visit_photo_path(p["id"], "../plant.yaml")
+
+    def test_wrong_plant_falls_back_to_the_previous_fix_then_the_phone(self):
+        p = self._plant_with_visits()
+        p = self.store.mark_visit(p["id"], 1, True)
+        self.assertEqual(p["found"]["lat"], 52.00001)       # the older visit's fix
+        p = self.store.mark_visit(p["id"], 0, True)
+        self.assertNotIn("found", p)                         # back to the phone photo's estimate
+        p = self.store.mark_visit(p["id"], 1, False)
+        self.assertEqual(p["found"]["lat"], 52.00005)
+        with self.assertRaises(KeyError):
+            self.store.mark_visit(p["id"], 5, True)
+
+    def test_a_survey_is_the_newest_fix_until_a_later_visit(self):
+        p = self._plant_with_visits()
+        p = self.store.add_survey(p["id"], {"lat": 52.0001, "lon": -1.0, "sigma_m": 0.05}, "orbit")
+        self.assertEqual(p["found"]["lat"], 52.0001)
+        p = self.store.mark_visit(p["id"], 0, True)          # recomputing keeps the survey (newest)
+        self.assertEqual(p["found"]["lat"], 52.0001)
+        self.assertIn("survey", [x["kind"] for x in history(p, Path(self.tmp.name) / "none")["positions"]])
+
+    def test_history_gathers_visits_looks_and_positions(self):
+        p = self._plant_with_visits()
+        looks = Path(self.tmp.name) / "looks"
+        looks.mkdir()
+        for stamp, pid in (("261229_100000", p["id"]), ("261229_100100", "261229_000000")):
+            (looks / f"{stamp}.json").write_text(json.dumps({
+                "plant_id": pid, "find": {"in_view": True, "box": [1, 2, 3, 4], "frame_size": [640, 480], "note": "a daisy"},
+                "ground": {"lat": 52.00002, "lon": -1.0, "sigma_m": 0.3, "range_m": 1.5},
+                "nav": {"Lat": 0.9075712, "Lon": -0.0174533}}))
+            (looks / f"{stamp}.jpg").write_bytes(JPEG)
+        from plants import mark_look
+        mark_look(looks, "261229_100000", True)
+        h = history(self.store.get(p["id"]), looks)
+        self.assertTrue(h["looks"][0]["wrong"])
+        # a wrong look stays on the map, flagged, so it can be seen but not used
+        self.assertEqual([q["wrong"] for q in h["positions"] if q["kind"] == "look"], [True])
+        mark_look(looks, "261229_100000", False)
+        p = self.store.mark_visit(p["id"], 1, True)
+        h = history(self.store.get(p["id"]), looks)
+        self.assertEqual([v["wrong"] for v in h["visits"]], [False, True])
+        self.assertEqual([lk["stamp"] for lk in h["looks"]], ["261229_100000"])   # only this plant's
+        self.assertTrue(h["looks"][0]["has_frame"])
+        kinds = sorted(x["kind"] for x in h["positions"])
+        self.assertEqual(kinds, ["estimate", "fix", "fix", "look", "park", "phone"])
+        self.assertEqual(h["best"]["source"], "robot")
+        self.assertEqual(h["best"]["lat"], 52.00001)
 
 
 if __name__ == "__main__":

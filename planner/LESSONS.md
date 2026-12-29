@@ -48,6 +48,22 @@ from only two looks.
 Do: for small pots, require a triangulated sigma well under the pot radius
 before pumping.
 
+**Fixes repeat to 0.2-0.3 m, whatever sigma they claim (12-29 afternoon).**
+Second visits to six plants landed 0.03-0.32 m from the morning fixes, while
+each fix claimed 2-8 cm. Not the xNAV: every dock passed QC both sessions with
+the same offsets. It is which point Haiku calls the base, the ground model and
+the ray geometry - correlated errors, like vision's.
+Do: treat a fix as +/-0.25 m; the after photo is the real check.
+
+**Close looks at a big bush are dropped (12-29 afternoon).**
+Beside a big bush the box touches the frame edge, so the close looks are not
+used ("look_not_used: cut off by the frame edge" in the log, logged since
+14:20). The fix then rests on the survey alone. Pool daisy 3 (62 deg spread):
+fine. Pool daisy 2 (two far looks 12 deg apart, box over the whole border):
+aimed at the dead plant beside it - marked wrong plant on the History page.
+Do: for big bushes, trust only a survey with a wide spread; if the close looks
+all drop and the spread is narrow, survey again rather than water.
+
 **Look-alike pots: check the order in the row (12-28/29).**
 Haiku is unsure which of the three heather pots is which (confidence 0.35-0.6)
 but gets it right when it uses the neighbours (the black-saucer pot, the hose
@@ -66,6 +82,9 @@ from that side (robot_client._route approach=). Pool daisies: from the orange
 bucket's side, 4-5 m out (they are big). If the base is cut off anyway the
 approach backs off 0.5 m and looks again.
 Do: approach border plants across the border, from open ground, from well back.
+But check what is there: 4 m due north of Pool daisy 3 put the robot against the
+low curved wall by the small pot (12-29 afternoon), every turn refused - 3 m
+worked. The route can snap the stand-off point to the driven tracks.
 
 **The route used to end right next to the plant (12-29).**
 The route goal was the driven-track point nearest the plant, and earlier visits
@@ -86,6 +105,9 @@ the face turn after watering backs up 0.3 m first. A big plant's own leaves
 can sit inside the 0.5 m stop distance of its park point (Pool daisy 3, three
 times ~0.5 m short): within 0.7 m of the park point it creeps on with the
 stop off (the park point is still 1.2 m from the plant's centre).
+Until 12-29 14:00 the "stop off" retries in parking did nothing: drive_direct
+switched the stop back on before driving. Fixed (obstacle_stop= argument);
+the creep has worked since (Pool daisy 3, 0.55 m -> 0.03 m).
 Do: plants are soft and close is the point - but never switch the stop off for
 a long drive.
 
@@ -98,9 +120,15 @@ Do: retry once; if the same wheel keeps jamming, ask Ben to check it for a
 stone.
 
 **After a stall abort navigate may still say "a path is already running" (12-29).**
-Fixed: navigate's Stop (robot.clear_navigate) before the leave and before a
-fill retry.
-To investigate: navigate's runner state after a drive stall cutoff.
+Cause: two controllers. GR6-AI saw the same "Fill with water" abort as the
+planner. It backed up in the middle of the planner's leave, then restarted the
+fill job, which replaced the planner's running leave job. Navigate kept
+driving the leave path with no job attached and refused the fill turn.
+Fixed: jobs refuses to start a job while one is running, and GR6-AI stands
+down once another controller has started a job. The planner also stops
+navigate (robot.clear_navigate) before the leave and before a fill retry.
+Do: if a start is refused with "a job is already running", find out who
+started that job before stopping it.
 
 ## Docking and GNSS
 
@@ -112,6 +140,16 @@ the stand.
 Do: keep GNSS, wheelspeed, aruco and vision all on. Vision map pool4 covers
 the waterbutt and every plant except the green bucket (area1); there is no
 automatic map switching.
+
+**The xNAV goes wrong after standing still (12-29).**
+Twice today (13:08, ~13:50), after 30-60 min parked at the stand, the position
+jumped (55 m at worst, accuracy 1-2 m) as soon as the robot moved off, with
+GNSS still RTK integer. Moving it on brings it back after a few minutes, or
+Ben resets it. The leave aborts on cross-track error, so nothing is hit.
+blended's real-time sim reproduces it from the RD file; the backward pass
+doesn't (Ben investigating).
+Do: before a trip after a long stop, check pos_acc and that vision agrees; if
+the leave aborts on cross-track error right at the start, suspect this.
 
 **Fill QC refusals (12-29).**
 "10.3cm from ideal, exceeds the 8cm limit" and "not confident the butt is

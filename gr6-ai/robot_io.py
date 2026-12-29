@@ -114,6 +114,8 @@ class Robot:
         return requests.get(self.urls[svc] + path, timeout=kw.pop("timeout", HTTP_TIMEOUT_S), **kw)
 
     def _post(self, svc, path, body=None, **kw):
+        if path.startswith("/control/"):
+            body = {**(body or {}), "by": "GR6-AI"}     # who asked, for the event log (shared/events.py)
         return requests.post(self.urls[svc] + path, json=body or {}, timeout=kw.pop("timeout", HTTP_TIMEOUT_S), **kw)
 
     def pose(self):

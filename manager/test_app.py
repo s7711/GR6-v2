@@ -164,3 +164,29 @@ class SysstatsSamplerTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EventsRouteTestCase(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        import events as events_module
+        from test_events import SyncWriter
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        log = events_module.EventLog(Path(self.tmp.name), SyncWriter())
+        p = patch.object(app, "event_log", log)
+        p.start()
+        self.addCleanup(p.stop)
+        self.client = app.app.test_client()
+
+    def test_post_then_get(self):
+        r = self.client.post("/api/events", json={"kind": "begin", "id": "a", "source": "jobs", "who": "User", "text": "job"})
+        self.assertTrue(r.get_json()["ok"])
+        self.client.post("/api/events", json={"kind": "note", "source": "jobs", "text": "n"})
+        d = self.client.get("/api/events?after=1").get_json()
+        self.assertEqual([e["kind"] for e in d["entries"]], ["note"])
+        self.assertEqual(d["open"], ["a"])
+        self.assertEqual(self.client.get("/api/events?day=bad").status_code, 400)
+        self.assertEqual(self.client.post("/api/events", data="nope").status_code, 400)
+        self.assertEqual(self.client.get("/events").status_code, 200)

@@ -204,8 +204,12 @@ function createGeoMap(canvasEl, wrapperEl, zoomButtonsSelector) {
   }, { passive: false });
 
   function resize() {
+    // data-height="<px>" on the wrapper (2026-12-29, the planner's History
+    // page - a map halfway down a long page): a fixed height instead of
+    // filling to the bottom of the window.
     const top = wrapperEl.getBoundingClientRect().top;
-    const height = Math.max(200, window.innerHeight - top - 16);
+    const fixed = parseFloat(wrapperEl.dataset.height);
+    const height = fixed > 0 ? fixed : Math.max(200, window.innerHeight - top - 16);
     wrapperEl.style.height = height + "px";
     canvasEl.width = wrapperEl.clientWidth;
     canvasEl.height = wrapperEl.clientHeight;

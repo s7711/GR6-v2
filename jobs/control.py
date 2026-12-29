@@ -91,7 +91,8 @@ class JobRunner:
         self.start_path = start_path            # () -> {"ok": bool, "reason": ...}
         self.stop_path = stop_path              # () -> None - also stops a turn_to_heading step, see navigate's /control/stop
         self.start_turn = start_turn            # (heading_deg, tolerance_deg) -> {"ok": bool, "reason": ...}
-        self.navigate_status = navigate_status  # () -> {"state": ..., "abort_reason": ...}
+        self.navigate_status = navigate_status  # () -> {"state": ..., "abort_reason": ..., "gnss_hold": ...}
+        self._navigate_hold = None  # navigate's hold reason while a run_path/turn_to_heading step is held - see _tick_navigate_step
         self.pump_on = pump_on                  # (bool) -> {"ok": bool, "reason": ...}
         self.waterbutt_go = waterbutt_go        # (duration_s) -> {"ok": bool, "reason": ...}
         self.waterbutt_stop = waterbutt_stop    # () -> None
@@ -271,6 +272,7 @@ class JobRunner:
         # progressed again until the service was restarted).
         with self.lock:
             self._navigate_step_seen_running = False
+            self._navigate_hold = None
             self._navigate_step_started_at = self.now()
 
         path_name = step["path"]
@@ -290,6 +292,7 @@ class JobRunner:
         # see its comment.
         with self.lock:
             self._navigate_step_seen_running = False
+            self._navigate_hold = None
             self._navigate_step_started_at = self.now()
 
         result = self.start_turn(step["heading_deg"], step.get("tolerance_deg"))
@@ -447,7 +450,12 @@ class JobRunner:
 
             if nav_state == "running":
                 self._navigate_step_seen_running = True
+                # navigate's own reason for standing still (GNSS-rejection or
+                # lost hold), passed through for the Run page - a held turn
+                # used to look like a robot that had just stopped (Ben, 12-29)
+                self._navigate_hold = nav.get("gnss_hold")
                 return  # still going - nothing to do yet
+            self._navigate_hold = None
 
             if not self._navigate_step_seen_running and self.now() - self._navigate_step_started_at < NAVIGATE_STEP_FEED_GRACE_S:
                 # navigate's feed pushes on its own fixed timer (see
@@ -568,4 +576,5 @@ class JobRunner:
                 "abort_reason": self.abort_reason,
                 "step_log": list(self.step_log),
                 "resume_point": dict(self.resume_point) if self.resume_point else None,
+                "navigate_hold": self._navigate_hold if self.state == "running" else None,
             }

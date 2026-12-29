@@ -23,6 +23,7 @@ from simple_websocket import Client as WsClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared import events  # noqa: E402 - the manager's event log, see shared/events.py
 from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.queued_writer import QueuedWriter  # noqa: E402
@@ -344,14 +345,19 @@ def go():
     # skipped. See waterbutt-prd.md's "QC gating on fill".
     reading = get_qc_reading()
     if not qc_check.passes(reading, QC_THRESHOLD_M):
-        return jsonify({"ok": False, "reason": _qc_refusal_reason(reading, QC_THRESHOLD_M)}), 409
+        reason = _qc_refusal_reason(reading, QC_THRESHOLD_M)
+        events.note("waterbutt", "Waterbutt", f"fill refused - QC: {reason}", ok=False)
+        return jsonify({"ok": False, "reason": reason}), 409
 
     # Not confident the butt is actually empty - refuse rather than
     # risk overflowing. See waterbutt-prd.md's "Tank level estimate".
     if not level.believed_empty():
         remaining_s = service_cfg["drain_confirm_s"] - level.status()["pump_seconds_since_full"]
-        return jsonify({"ok": False, "reason": f"not confident the butt is empty yet ({remaining_s:.0f}s more pump time needed, or Mark empty)"}), 409
+        reason = f"not confident the butt is empty yet ({remaining_s:.0f}s more pump time needed, or Mark empty)"
+        events.note("waterbutt", "Waterbutt", f"fill skipped - {reason}")
+        return jsonify({"ok": False, "reason": reason}), 409
 
+    events.note("waterbutt", "Waterbutt", f"filling for {duration_s:.0f} s", ok=True)
     valve.go(duration_s)
     level.mark_full()  # a fill starting means it's (about to be) full again - see level.py's "reset"
     return jsonify(valve.status())
@@ -394,6 +400,7 @@ if __name__ == "__main__":
     _sweep_old_qc_logs()
     _start_new_qc_log()
     log_writer.start()
+    events.start()
     drive_client.start()
     threading.Thread(target=_tick_loop, daemon=True).start()
     threading.Thread(target=_qc_loop, daemon=True).start()

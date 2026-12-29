@@ -170,6 +170,22 @@ class TestTurnToHeadingStep(unittest.TestCase):
         self.assertEqual(runner.status()["current_step_index"], 1)
         self.assertEqual(stub.loaded, ["A"])
 
+    def test_a_held_turn_shows_navigates_reason(self):
+        # navigate holds a turn (GNSS rejected / lost) without leaving
+        # "running" - the job's status carries the reason so the Run page
+        # can say why the robot isn't moving (Ben, 2026-12-29)
+        runner, stub, hw = make_runner()
+        runner.go("test-job", [{"type": "turn_to_heading", "heading_deg": 245}, {"path": "A"}])
+        stub.set_status("running")
+        runner.tick()
+        self.assertIsNone(runner.status()["navigate_hold"])
+        stub._status["gnss_hold"] = "GNSS settling - resuming in 4s"
+        runner.tick()
+        self.assertEqual(runner.status()["navigate_hold"], "GNSS settling - resuming in 4s")
+        stub.set_status("stopped_ok")
+        runner.tick()
+        self.assertIsNone(runner.status()["navigate_hold"])
+
     def test_navigate_abort_mid_turn_aborts_the_job(self):
         runner, stub, hw = make_runner()
         runner.go("test-job", [{"type": "turn_to_heading", "heading_deg": 245}])

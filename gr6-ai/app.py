@@ -271,6 +271,8 @@ def _key_check_loop():
 
 
 if __name__ == "__main__":
+    from shared import events
+    events.start("gr6-ai")
     nav_client.start()
     drive_client.start()
     threading.Thread(target=_key_check_loop, daemon=True).start()

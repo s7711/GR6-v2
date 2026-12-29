@@ -82,6 +82,7 @@ async function load() {
               <input class="form-check-input" type="checkbox" data-on="${i}" ${p.on ? "checked" : ""} title="Water this plant">
             </div>
           </div>
+          <a class="small" href="/pages/history?plant=${p.id}">History…</a>
           <div class="small">${p.amount_l} litre</div>
           <div class="small text-body-secondary">${lastVisit(p)}</div>
         </div>

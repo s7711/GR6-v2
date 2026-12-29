@@ -169,6 +169,30 @@ class JobsAppTestCase(unittest.TestCase):
         self.assertEqual(resp.get_json()["current_step_index"], 1)
         self.assertEqual(self.stub.loaded, ["loop-b"])
 
+    def test_control_start_refuses_while_a_job_is_running(self):
+        jobs_module.save_job(app.JOBS_DIR, "front-beds", SAMPLE_STEPS)
+        self.client.post("/control/start", json={"name": "front-beds"})
+        resp = self.client.post("/control/start", json={"name": "front-beds", "start_index": 1}).get_json()
+        self.assertFalse(resp["ok"])
+        self.assertIn("already running", resp["reason"])
+        self.assertEqual(self.stub.loaded, ["loop-a"])
+
+    def test_a_job_run_is_one_section_in_the_event_log(self):
+        from shared import events
+        events.sent.clear()
+        app._job_event = None
+        self._abort_partway()
+        app._event_tick(app.runner.status(), [])
+        begin, end = events.sent[0], events.sent[-1]
+        self.assertEqual((begin["kind"], begin["who"], begin["text"]), ("begin", "User", "started job 'front-beds' from step 2"))
+        self.assertEqual((end["kind"], end["id"], end["ok"]), ("end", begin["id"], False))
+        self.assertIn("stuck?", end["outcome"])
+        events.sent.clear()
+        self.client.post("/control/resume", json={"by": "GR6-AI"})
+        self.client.post("/control/stop", json={"by": "Planner"})
+        self.assertEqual([(e["kind"], e.get("who") or e.get("outcome")) for e in events.sent],
+                         [("begin", "GR6-AI"), ("end", "stopped by Planner")])
+
     def _abort_partway(self):
         jobs_module.save_job(app.JOBS_DIR, "front-beds", SAMPLE_STEPS)
         self.client.post("/control/start", json={"name": "front-beds", "start_index": 1})

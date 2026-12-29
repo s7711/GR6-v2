@@ -1,0 +1,132 @@
+{% extends "manager-base.html" %}
+{% block title %}GR6 Manager — Events{% endblock %}
+{% block content %}
+<style>
+  #events details { margin-left: 1.05rem; }
+  #events .ev-note { margin-left: 1.05rem; padding-left: 1.05rem; }
+  #events summary { list-style: none; cursor: pointer; }
+  #events summary::-webkit-details-marker { display: none; }
+  #events summary::before { content: "\25B8"; display: inline-block; width: 1.05rem; color: var(--bs-secondary-color); }
+  #events details[open] > summary::before { content: "\25BE"; }
+  #events .ev-line { display: inline-flex; flex-wrap: wrap; max-width: calc(100% - 1.1rem); column-gap: .5rem; align-items: baseline; padding: .1rem 0; }
+  #events .ev-time { font-variant-numeric: tabular-nums; color: var(--bs-secondary-color); white-space: nowrap; font-size: .85em; }
+  #events .ev-who { white-space: nowrap; font-weight: 600; }
+  #events .ev-out { white-space: nowrap; font-size: .85em; }
+  #events > details, #events > .ev-note { border-bottom: 1px solid var(--bs-border-color-translucent); padding-top: .25rem; padding-bottom: .25rem; margin-left: 0; }
+</style>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+  <h5 class="mb-0">Events</h5>
+  <div class="d-flex gap-2 align-items-center">
+    <select id="day" class="form-select form-select-sm w-auto">
+      {% for d in days %}<option value="{{ d }}">20{{ d[0:2] }}-{{ d[2:4] }}-{{ d[4:6] }}</option>{% endfor %}
+    </select>
+    <button id="expand" class="btn btn-sm btn-outline-secondary">Open all</button>
+    <button id="collapse" class="btn btn-sm btn-outline-secondary">Close all</button>
+  </div>
+</div>
+<p class="text-body-secondary small mb-2">
+  Newest at the top; inside each section, things are in the order they happened.
+  Sections still going are open, finished ones closed - tap one to look inside.
+</p>
+<div id="events"></div>
+<div id="empty" class="text-body-secondary d-none">Nothing logged on this day.</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const MAX_DEPTH = 5;          // deeper than this is all listed flat at level 5
+const POLL_MS = 2000;
+let gen = 0;                  // bumped on a day change, so only one poll loop runs
+let day = document.getElementById("day").value, after = 0, entries = [], open = new Set(), today = true;
+const userOpen = new Map();   // section id -> true/false once the user has toggled it
+
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+const hms = t => (t || "").slice(11, 19);
+function dur(a, b) {
+  const s = Math.round((new Date(b) - new Date(a)) / 1000);
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+}
+function okClass(ok) { return ok === true ? "text-success" : ok === false ? "text-danger" : "text-body-secondary"; }
+
+function tree() {
+  const nodes = new Map(), roots = [];
+  for (const e of entries) {
+    if (e.kind === "begin") nodes.set(e.id, {...e, children: [], end: null});
+  }
+  for (const e of entries) {
+    if (e.kind === "end") { const n = nodes.get(e.id); if (n) n.end = e; continue; }
+    const node = e.kind === "begin" ? nodes.get(e.id) : {...e};
+    const parent = e.parent && nodes.get(e.parent);
+    (parent ? parent.children : roots).push(node);
+  }
+  return roots;
+}
+
+function flat(node) {               // a section's whole contents, in order
+  return node.children.flatMap(c => c.kind === "begin" ? [{...c, flatEnd: true}, ...flat(c)] : [c]);
+}
+
+function line(n, extra = "") {
+  const who = n.who ? `<span class="ev-who">${esc(n.who)}</span>` : "";
+  const text = n.link ? `<a href="${esc(n.link)}">${esc(n.text)}</a>` : esc(n.text);
+  return `<span class="ev-line"><span class="ev-time">${hms(n.t)}</span>${who}<span>${text}</span>${extra}</span>`;
+}
+
+function outcome(n) {
+  if (!n.end) return open.has(n.id) && today ? `<span class="ev-out text-primary">running…</span>` : "";
+  return `<span class="ev-out ${okClass(n.end.ok)}">${esc(n.end.outcome)} · ${dur(n.t, n.end.t)}</span>`;
+}
+
+function render(n, depth) {
+  if (n.kind !== "begin") {
+    const cls = okClass(n.ok);
+    return `<div class="ev-note ${n.ok == null ? "" : cls}">${line(n)}</div>`;
+  }
+  const running = !n.end && open.has(n.id) && today;
+  const isOpen = userOpen.has(n.id) ? userOpen.get(n.id) : running;
+  const kids = depth >= MAX_DEPTH
+    ? flat(n).map(c => c.kind === "begin"
+        ? `<div class="ev-note">${line(c, outcome(c))}</div>` : render(c, depth + 1)).join("")
+    : n.children.map(c => render(c, depth + 1)).join("");
+  if (!n.children.length) return `<div class="ev-note">${line(n, outcome(n))}</div>`;
+  return `<details data-id="${n.id}" ${isOpen ? "open" : ""}><summary>${line(n, outcome(n))}</summary>${kids}</details>`;
+}
+
+function draw() {
+  const roots = tree().reverse();          // level 1: newest at the top
+  document.getElementById("events").innerHTML = roots.map(r => render(r, 1)).join("");
+  document.getElementById("empty").classList.toggle("d-none", roots.length > 0);
+}
+
+async function poll(g = gen) {
+  if (g !== gen) return;
+  try {
+    const r = await fetch(`/api/events?day=${day}&after=${after}`);
+    const d = await r.json();
+    if (g !== gen) return;
+    today = d.today;
+    const openChanged = JSON.stringify([...open]) !== JSON.stringify(d.open);
+    open = new Set(d.open);
+    if (d.entries.length || openChanged || after === 0) {
+      entries = entries.concat(d.entries);
+      if (entries.length) after = entries[entries.length - 1].seq;
+      draw();
+    }
+  } catch (e) { /* manager restarting - try again next time */ }
+  if (today && g === gen) setTimeout(() => poll(g), POLL_MS);
+}
+
+document.getElementById("events").addEventListener("click", e => {
+  const sum = e.target.closest("summary");
+  if (sum && !e.target.closest("a")) userOpen.set(sum.parentElement.dataset.id, !sum.parentElement.open);
+});
+document.getElementById("day").addEventListener("change", e => {
+  day = e.target.value; after = 0; entries = []; userOpen.clear(); gen++; poll();
+});
+function setAll(v) {
+  document.querySelectorAll("#events details").forEach(d => { d.open = v; userOpen.set(d.dataset.id, v); });
+}
+document.getElementById("expand").addEventListener("click", () => setAll(true));
+document.getElementById("collapse").addEventListener("click", () => setAll(false));
+poll();
+</script>
+{% endblock %}

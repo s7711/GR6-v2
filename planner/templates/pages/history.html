@@ -1,0 +1,227 @@
+{# title: History #}
+{# nav: hidden #}
+{% extends "planner_base.html" %}
+
+{% block content %}
+<div class="d-flex align-items-center gap-3 mb-3">
+  <a href="/pages/plants" class="btn btn-outline-secondary btn-sm">&larr; Plants</a>
+  <img id="h-thumb" class="rounded" style="height: 3.5rem;" alt="">
+  <h4 class="m-0" id="h-name">History</h4>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header">Visits</div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle m-0">
+        <thead><tr><th>When</th><th>What happened</th><th></th></tr></thead>
+        <tbody id="visits"></tbody>
+      </table>
+    </div>
+    <div id="no-visits" class="p-3 text-body-secondary d-none">No visits yet.</div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header">Where the plant is</div>
+  <div class="card-body">
+    <div id="map-wrapper" data-height="360" style="position: relative; width: 100%;">
+      <canvas id="map-canvas" style="display: block; width: 100%; height: 100%;"></canvas>
+      <div class="btn-group-vertical position-absolute top-0 end-0 m-2" role="group">
+        <button type="button" class="btn btn-sm zoom-btn" data-zoom="auto">Auto</button>
+        <button type="button" class="btn btn-sm zoom-btn" data-zoom="2">2 m</button>
+        <button type="button" class="btn btn-sm zoom-btn" data-zoom="5">5 m</button>
+        <button type="button" class="btn btn-sm zoom-btn" data-zoom="10">10 m</button>
+      </div>
+    </div>
+    <div class="small mt-2 d-flex flex-wrap gap-3" id="legend"></div>
+    <div class="small text-body-secondary mt-1" id="map-pick">Tap a dot for details.</div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header">What the robot saw <span class="text-body-secondary small" id="looks-count"></span></div>
+  <div class="card-body">
+    <div id="looks" class="row g-2"></div>
+    <div id="no-looks" class="text-body-secondary d-none">No saved looks for this plant.</div>
+  </div>
+</div>
+
+<div class="modal fade" id="img-modal" tabindex="-1">
+  <div class="modal-dialog modal-xl modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title" id="img-title"></h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="position-relative d-inline-block w-100" id="img-holder"></div>
+        <div class="small mt-2" id="img-note"></div>
+        <button class="btn btn-sm mt-2 d-none" id="img-wrong"></button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block pagescripts %}
+<script src="/static/geomap.js"></script>
+<script>
+const pid = new URLSearchParams(location.search).get("plant");
+const imgModal = new bootstrap.Modal(document.getElementById("img-modal"));
+const map = createGeoMap(document.getElementById("map-canvas"), document.getElementById("map-wrapper"), ".zoom-btn");
+
+// One colour per kind of estimate (status colours kept for good/wrong).
+const KINDS = {
+  estimate: {color: "#6c757d", label: "From the phone photo", r: 5},
+  phone:    {color: "#adb5bd", label: "Where the phone was", r: 3},
+  look:     {color: "#fd7e14", label: "One look's estimate", r: 3},
+  wronglook: {color: "#343a40", label: "Look marked wrong (not used)", r: 3},
+  fix:      {color: "#198754", label: "Robot's fix on a visit", r: 6},
+  wrong:    {color: "#dc3545", label: "Fix on the wrong plant", r: 6},
+  park:     {color: "#0d6efd", label: "Where it parked to water", r: 4},
+  survey:   {color: "#6f42c1", label: "All-round survey", r: 6},
+  best:     {color: "#20c997", label: "Best guess (on the main map)", r: 8},
+};
+
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+function when(t) { return t ? t.replace("T", " ").slice(0, 16) : ""; }
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function shortWhen(t) { return t ? `${+t.slice(8, 10)} ${MONTHS[+t.slice(5, 7) - 1]}<br>${t.slice(11, 16)}` : ""; }
+
+function circle(p, sigma) {
+  const ring = [], mLat = 111320, mLon = 111320 * Math.cos(p.lat * Math.PI / 180);
+  for (let i = 0; i <= 32; i++) {
+    const a = i / 32 * 2 * Math.PI;
+    ring.push({lat: p.lat + sigma * Math.cos(a) / mLat, lon: p.lon + sigma * Math.sin(a) / mLon});
+  }
+  return ring;
+}
+
+// Haiku's box over a frame, in percent of the frame so it scales with the image.
+function boxDiv(look) {
+  if (!look.box || !look.frame_size) return "";
+  const [w, h] = look.frame_size, [x0, y0, x1, y1] = look.box;
+  return `<div class="position-absolute border border-2 border-warning" style="left:${x0 / w * 100}%;top:${y0 / h * 100}%;width:${(x1 - x0) / w * 100}%;height:${(y1 - y0) / h * 100}%;pointer-events:none;"></div>`;
+}
+
+function showImage(src, title, look, note) {
+  const wb = document.getElementById("img-wrong");
+  wb.classList.toggle("d-none", !look);
+  if (look) {
+    wb.dataset.lookWrong = look.stamp;
+    wb.dataset.set = look.wrong ? "0" : "1";
+    wb.textContent = look.wrong ? "Not wrong" : "Wrong - Haiku boxed something else";
+    wb.className = "btn btn-sm mt-2 " + (look.wrong ? "btn-outline-secondary" : "btn-outline-danger");
+  }
+  document.getElementById("img-title").textContent = title;
+  document.getElementById("img-holder").innerHTML = `<img src="${src}" class="w-100 rounded" alt="">` + (look ? boxDiv(look) : "");
+  document.getElementById("img-note").innerHTML = note || "";
+  imgModal.show();
+}
+
+let H = null;
+
+function render() {
+  document.getElementById("h-name").textContent = H.name;
+  document.title = `${H.name} - history`;
+  document.getElementById("h-thumb").src = `/plants/${H.id}/thumb.jpg`;
+
+  // --- visits
+  const tb = document.getElementById("visits");
+  document.getElementById("no-visits").classList.toggle("d-none", H.visits.length > 0);
+  tb.innerHTML = H.visits.slice().reverse().map(v => {
+    const badge = v.wrong ? "text-bg-danger" : v.outcome === "watered" ? "text-bg-success" : "text-bg-warning";
+    const water = v.litres ? `${v.litres} L${v.pumped ? "" : " <span class='text-body-secondary'>(dry run)</span>"}` : "";
+    const fix = v.sigma_m != null ? `±${(v.sigma_m * 100).toFixed(0)} cm` : "";
+    const photo = v.photo ? `<img src="/plants/${H.id}/visits/${v.photo}" style="height:3rem" class="rounded" role="button" data-photo="${v.photo}" data-time="${esc(v.time)}" alt="">` : "";
+    const btn = v.sigma_m != null || v.wrong
+      ? `<button class="btn btn-sm text-nowrap ${v.wrong ? "btn-outline-secondary" : "btn-outline-danger"}" data-wrong="${v.index}" data-set="${v.wrong ? 0 : 1}">${v.wrong ? "Not wrong" : "Wrong plant"}</button>` : "";
+    const facts = [water, fix && `found to ${fix}`].filter(Boolean).join(" · ");
+    return `<tr><td class="small text-nowrap">${shortWhen(v.time)}</td>
+      <td><span class="badge ${badge}">${esc(v.wrong ? "wrong plant" : v.outcome)}</span>
+        ${facts ? `<div class="small">${facts}</div>` : ""}
+        ${v.why ? `<div class="small text-body-secondary">${esc(v.why)}</div>` : ""}</td>
+      <td class="text-end">${photo}${btn ? `<div class="mt-1">${btn}</div>` : ""}</td></tr>`;
+  }).join("");
+
+  // --- looks
+  const lk = document.getElementById("looks");
+  const shown = H.looks.filter(l => l.has_frame);
+  document.getElementById("no-looks").classList.toggle("d-none", shown.length > 0);
+  document.getElementById("looks-count").textContent = shown.length ? `(${shown.length})` : "";
+  lk.innerHTML = shown.slice().reverse().map(l => `
+    <div class="col-6 col-md-4 col-lg-3">
+      <div class="position-relative" role="button" data-look="${l.stamp}">
+        <img src="/looks/${l.stamp}.jpg" class="w-100 rounded" loading="lazy" alt="">${boxDiv(l)}
+      </div>
+      <div class="small"><span class="badge ${l.wrong ? "text-bg-danger" : l.in_view ? "text-bg-success" : "text-bg-secondary"}">${l.wrong ? "wrong" : l.in_view ? "seen" : "not seen"}</span>
+        ${when(l.time)}${l.usd != null ? ` · $${l.usd.toFixed(4)}` : ""}</div>
+      <div class="small text-body-secondary text-truncate" title="${esc(l.note)}">${esc(l.note)}</div>
+    </div>`).join("");
+
+  // --- map
+  const by = k => H.positions.filter(p => p.kind === k);
+  const fixes = by("fix");
+  const layer = (name, pts, kind, extra = {}) => map.setLayer(name, pts,
+    {color: KINDS[kind].color, dots: true, dotRadius: KINDS[kind].r, line: false, ...extra});
+  layer("phone", by("phone"), "phone");
+  layer("estimate", by("estimate"), "estimate", {polygons: by("estimate").filter(p => p.sigma_m).map(p => circle(p, p.sigma_m)), opacity: 0.8});
+  layer("wronglooks", by("look").filter(p => p.wrong), "wronglook");
+  layer("looks", by("look").filter(p => !p.wrong), "look");
+  layer("park", by("park"), "park");
+  layer("fix", fixes.filter(p => !p.wrong), "fix", {polygons: fixes.filter(p => !p.wrong && p.sigma_m).map(p => circle(p, p.sigma_m))});
+  layer("wrong", fixes.filter(p => p.wrong), "wrong");
+  layer("survey", by("survey"), "survey");
+  if (H.best) layer("best", [{...H.best, label: `best guess (${H.best.source === "robot" ? "robot's latest fix" : "phone photo"})`}], "best",
+                    {polygons: H.best.sigma_m ? [circle(H.best, H.best.sigma_m)] : []});
+  map.setZoom(5);                       // clears any centre - so before setCenter
+  if (H.best) map.setCenter(H.best.lat, H.best.lon);
+  map.resize();
+  const used = new Set(H.positions.map(p => !p.wrong ? p.kind : p.kind === "fix" ? "wrong" : p.kind === "look" ? "wronglook" : p.kind));
+  if (H.best) used.add("best");
+  document.getElementById("legend").innerHTML = Object.entries(KINDS).filter(([k]) => used.has(k)).map(([, k]) =>
+    `<span><span class="d-inline-block rounded-circle me-1" style="width:.7rem;height:.7rem;background:${k.color}"></span>${k.label}</span>`).join("");
+}
+
+map.onClick(hit => {
+  const el = document.getElementById("map-pick");
+  const p = hit && hit.point;
+  if (!p || !p.label) { el.textContent = "Tap a dot for details."; return; }
+  const bits = [p.label, when(p.time)];
+  if (p.sigma_m != null) bits.push(`±${p.sigma_m < 1 ? (p.sigma_m * 100).toFixed(0) + " cm" : p.sigma_m.toFixed(1) + " m"}`);
+  if (p.range_m != null) bits.push(`seen from ${p.range_m.toFixed(1)} m`);
+  if (p.heading_deg != null) bits.push(`facing ${Math.round(p.heading_deg)}°`);
+  el.textContent = bits.filter(Boolean).join(" · ");
+});
+
+document.addEventListener("click", async e => {
+  const t = e.target.closest("[data-look],[data-photo],[data-wrong],[data-look-wrong]");
+  if (!t) return;
+  if (t.dataset.lookWrong) {
+    const r = await fetch(`/api/looks/${t.dataset.lookWrong}`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({wrong: t.dataset.set === "1"})});
+    if (r.ok) { H = await r.json(); imgModal.hide(); render(); } else alert("Couldn't save: " + await r.text());
+  } else if (t.dataset.look) {
+    const l = H.looks.find(x => x.stamp === t.dataset.look);
+    showImage(`/looks/${l.stamp}.jpg`, `Look at ${when(l.time)}`, l,
+      `${l.in_view ? "Haiku found it" : "Haiku didn't see it"}${l.confidence != null ? ` (confidence ${l.confidence})` : ""}: ${esc(l.note)}`);
+  } else if (t.dataset.photo) {
+    showImage(`/plants/${H.id}/visits/${t.dataset.photo}`, `After the visit at ${when(t.dataset.time)}`);
+  } else if (t.dataset.wrong) {
+    const set = t.dataset.set === "1";
+    if (set && !confirm("Mark this visit as the wrong plant? Its fix stops counting as this plant's position.")) return;
+    const r = await fetch(`/api/plants/${H.id}/visits/${t.dataset.wrong}`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({wrong: set})});
+    if (r.ok) { H = await r.json(); render(); } else alert("Couldn't save: " + await r.text());
+  }
+});
+
+(async () => {
+  const r = await fetch(`/api/plants/${encodeURIComponent(pid)}/history`);
+  if (!r.ok) { document.getElementById("h-name").textContent = "No such plant"; return; }
+  H = await r.json();
+  render();
+})();
+</script>
+{% endblock %}

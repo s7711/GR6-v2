@@ -33,6 +33,7 @@ from shared.web import manager_url, register_pages, use_shared_static, use_share
 from shared.layers import Layer  # noqa: E402
 
 import routes  # noqa: E402
+import plants  # noqa: E402
 from plants import AMOUNTS_L, PlantStore  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -41,7 +42,8 @@ DATA_DIR = HERE / "data"
 TLS_DIR = DATA_DIR / "tls"
 CERT, KEY, CA = TLS_DIR / "planner.pem", TLS_DIR / "planner-key.pem", TLS_DIR / "gr6-ca.pem"
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
-HTTP_ALLOWED = ("/pages/certificate", "/ca.pem", "/static/", "/icon.svg")
+HTTP_ALLOWED = ("/pages/certificate", "/ca.pem", "/static/", "/icon.svg",
+                "/api/publish")   # robot_client on hassel asks for the layers to be rewritten (harmless)
 
 cfg = load_config()
 service_cfg = cfg["services"]["planner"]
@@ -186,6 +188,56 @@ def plant_photo(pid, kind):
         abort(404)
 
 
+@app.route("/plants/<pid>/visits/<name>")
+def visit_photo(pid, name):
+    try:
+        return send_file(store.visit_photo_path(pid, name), mimetype="image/jpeg", max_age=3600)
+    except KeyError:
+        abort(404)
+
+
+@app.route("/looks/<stamp>.jpg")
+def look_frame(stamp):
+    """A camera frame from one of the robot's looks for a plant."""
+    if not plants._LOOK_STAMP.match(stamp):
+        abort(404)
+    f = DATA_DIR / "looks" / f"{stamp}.jpg"
+    if not f.is_file() or not f.stat().st_size:
+        abort(404)
+    return send_file(f, mimetype="image/jpeg", max_age=3600)
+
+
+@app.route("/api/plants/<pid>/history")
+def api_plant_history(pid):
+    try:
+        return jsonify(plants.history(store.get(pid), DATA_DIR / "looks"))
+    except KeyError:
+        abort(404)
+
+
+@app.route("/api/plants/<pid>/visits/<int:index>", methods=["POST"])
+def api_mark_visit(pid, index):
+    """{"wrong": true} - that visit went to the wrong plant: its fix no
+    longer counts as the plant's position (the map is rewritten)."""
+    try:
+        store.mark_visit(pid, index, bool((request.get_json(force=True) or {}).get("wrong")))
+    except KeyError:
+        abort(404)
+    threading.Thread(target=publish_plans, daemon=True).start()
+    return jsonify(plants.history(store.get(pid), DATA_DIR / "looks"))
+
+
+@app.route("/api/looks/<stamp>", methods=["POST"])
+def api_mark_look(stamp):
+    """{"wrong": true} - Haiku boxed the wrong thing in this look."""
+    try:
+        d = plants.mark_look(DATA_DIR / "looks", stamp, bool((request.get_json(force=True) or {}).get("wrong")))
+    except KeyError:
+        abort(404)
+    pid = d.get("plant_id")
+    return jsonify(plants.history(store.get(pid), DATA_DIR / "looks") if pid else {"ok": True})
+
+
 # ---- safe routes (planner-prd.md "Safe routes")
 
 def _frame():
@@ -261,10 +313,12 @@ def publish_plans():
     now = time.time()
     feats, lines = [], []
     for p in plants:
-        t = p.get("target") or {}
+        # best guess: where the robot last found it, else the phone photo's estimate
+        t = p.get("found") or p.get("target") or {}
         if t.get("lat") is not None:
             feats.append({"t": now, "lat": t["lat"], "lon": t["lon"], "name": p["name"],
-                          "uncertainty_m": t.get("sigma_m"), "on": p.get("on")})
+                          "uncertainty_m": t.get("sigma_m"), "on": p.get("on"),
+                          "source": "robot" if p.get("found") else "phone"})
         r = plan_for(p)
         if r.get("ok"):
             lines.append({"t": now, "line": r["points"], "plant": p["name"], "length_m": r["length_m"],
@@ -273,6 +327,14 @@ def publish_plans():
           order=30, default_on=True).write_current(feats)
     Layer(DATA_DIR, "planned-routes", title="Planned routes", kind="features", color="#0d6efd",
           timeless=True, order=25, default_on=True).write_current(lines)
+
+
+@app.route("/api/publish", methods=["POST"])
+def api_publish():
+    """Rewrites the map layers - robot_client calls it after a visit
+    records where the robot found a plant (it writes plant.yaml itself)."""
+    threading.Thread(target=publish_plans, daemon=True).start()
+    return jsonify({"ok": True})
 
 
 @app.route("/api/routes")

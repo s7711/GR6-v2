@@ -39,6 +39,7 @@ sys.path.insert(0, str(HERE))
 import capture_grid  # noqa: E402
 import common  # noqa: E402
 from shared.config import load_config  # noqa: E402
+from shared import events  # noqa: E402 - the manager's event log, see shared/events.py
 from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.web import register_pages, service_url, use_shared_static, use_shared_templates  # noqa: E402
 
@@ -432,8 +433,10 @@ def api_live_set():
     keeps only landmarks with worst-axis sigma below it (default live.MAX_SIGMA_M)."""
     body = request.get_json(silent=True) or {}
     lv = _live_obj()
+    who = str(body.get("by") or "User")
     if not body.get("run", True):
         lv.stop()
+        events.note("vision-maps", who, "vision positioning off")
         return jsonify(lv.status())
     name = body.get("map") or LIVE_DEFAULT_MAP
     d = MAPS / name
@@ -443,6 +446,8 @@ def api_live_set():
         lv.start(d, bool(body.get("send", False)), body.get("max_sigma"), body.get("min_interval_s"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+    events.note("vision-maps", who, f"vision positioning on, map '{name}'"
+                + (", sending to the xNAV" if body.get("send") else ", not sending to the xNAV"))
     return jsonify(lv.status())
 
 @app.get("/api/live/history")
@@ -476,4 +481,5 @@ def _draw_missing_map_layers():
 if __name__ == "__main__":
     cfg = load_config()["services"]["vision-maps"]
     threading.Thread(target=_draw_missing_map_layers, daemon=True).start()
+    events.start()
     app.run(host=cfg["host"], port=cfg["port"], threaded=True)

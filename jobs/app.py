@@ -22,6 +22,7 @@ from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.config import load_config  # noqa: E402
+from shared import events  # noqa: E402 - the manager's event log, see shared/events.py
 from shared.machines import peer_url  # noqa: E402 - see shared/machines.py
 from shared.feed_client import FeedClient  # noqa: E402
 from shared.queued_writer import QueuedWriter  # noqa: E402
@@ -300,6 +301,51 @@ def _sweep_old_logs():
                 file.unlink()
 
 
+# --- event log (shared/events.py): one section per job run ---
+_job_event = None       # the open section's id
+
+
+def _by(payload) -> str:
+    """Who asked: the planner, GR6-AI and Claude say so; a page doesn't."""
+    return str((payload or {}).get("by") or "User")
+
+
+def _event_begin(by: str, text: str):
+    """Call just after runner.go(), so the tick loop can't close the new
+    section on the previous run's finished state."""
+    global _job_event
+    _event_end("replaced by a new run", None)
+    _job_event = events.begin("jobs", by, text, link="jobs:/pages/run")
+
+
+def _event_end(outcome: str, ok):
+    global _job_event
+    if _job_event:
+        events.end(_job_event, "jobs", outcome, ok)
+        _job_event = None
+
+
+def _event_tick(status: dict, new_steps: list):
+    """Called from the tick loop: notes steps that didn't go to plan, and
+    closes the job's section once it isn't running any more."""
+    if not _job_event:
+        return
+    for entry in new_steps:
+        if entry.get("type") == "water" and entry.get("outcome") == "ok":
+            events.note("jobs", "Jobs", f"watered for {entry.get('duration_s')} s", ok=True)
+        elif entry.get("outcome") not in ("ok", "aborted", None):
+            what = entry.get("type", "step")
+            events.note("jobs", "Jobs", f"{what} step {entry.get('outcome')}: {entry.get('reason') or ''}".strip(" :"),
+                        ok=False)
+    state = status["state"]
+    if state == "stopped_ok":
+        _event_end("finished", True)
+    elif state == "aborted":
+        _event_end(f"aborted: {status.get('abort_reason')}", False)
+    elif state == "idle":
+        _event_end("stopped", None)
+
+
 def _tick_loop():
     global _logged_step_count
     period = 1.0 / service_cfg["job_status_hz"]
@@ -309,6 +355,7 @@ def _tick_loop():
         log = status["step_log"]
         for entry in log[_logged_step_count:]:
             _append_log({"event": "step_result", **entry})
+        _event_tick(status, log[_logged_step_count:])
         _logged_step_count = len(log)
         time.sleep(period)
 
@@ -484,6 +531,12 @@ def control_start():
     payload = request.get_json(force=True)
     name = payload["name"]
     start_index = int(payload.get("start_index", 0))
+    # Never replace a running job: two controllers (GR6-AI and the planner)
+    # both acted on one abort and GR6-AI's restart replaced the planner's
+    # job mid-drive, leaving navigate on a path no job owned (2026-12-29).
+    # Stop it first. Same as /control/resume.
+    if runner.status()["state"] == "running":
+        return jsonify({"ok": False, "reason": "a job is already running - stop it first"})
     try:
         job = jobs_module.load_job(JOBS_DIR, name)
     except (FileNotFoundError, jobs_module.InvalidJobName):
@@ -494,6 +547,7 @@ def control_start():
         return jsonify({"ok": False, "reason": "invalid start_index"})
     _start_new_log(name)
     runner.go(name, job["steps"], start_index)
+    _event_begin(_by(payload), f"started job '{name}'" + (f" from step {start_index + 1}" if start_index else ""))
     return jsonify(runner.status())
 
 
@@ -520,6 +574,7 @@ def control_resume():
     _start_new_log(name)
     _append_log({"event": "job_resume", "start_index": point["step_index"]})
     runner.go(name, steps, point["step_index"])
+    _event_begin(_by(request.get_json(force=True, silent=True)), f"resumed job '{name}' at step {point['step_index'] + 1}")
     return jsonify(runner.status())
 
 
@@ -581,6 +636,7 @@ def control_go_to_start():
     _start_new_log(go_to_start.JOB_NAME)
     _append_log({"event": "go_to_start", "target_path": path_name, "distance_m": plan["distance_m"]})
     runner.go(go_to_start.JOB_NAME, plan["steps"], 0)
+    _event_begin(_by(payload), f"going to the start of '{path_name}' ({plan['distance_m']:.1f} m away)")
     return jsonify({**plan, "ran": True, "status": runner.status()})
 
 
@@ -588,6 +644,7 @@ def control_go_to_start():
 def control_stop():
     _append_log({"event": "operator_stop"})
     runner.stop()
+    _event_end(f"stopped by {_by(request.get_json(force=True, silent=True))}", None)
     return "", 204
 
 
@@ -634,6 +691,7 @@ register_pages(
 if __name__ == "__main__":
     _sweep_old_logs()
     log_writer.start()
+    events.start("jobs")
     navigate_feed.start()
     nav_feed.start()
     threading.Thread(target=_tick_loop, daemon=True).start()

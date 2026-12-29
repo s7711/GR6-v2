@@ -190,6 +190,40 @@ class IncidentTest(unittest.TestCase):
         self.assertEqual(names, {"look", "status", "wait", "finish"})
         self.assertTrue(s["test"])
 
+    def test_stands_down_when_the_planner_has_started_its_own_job(self):
+        aborted = self.robot.job
+        self.robot.job = {"job_name": "planner leave", "state": "running"}
+        s = self._run([], job=aborted)                   # no Claude call at all
+        self.assertEqual(s["outcome"], "nothing_to_do")
+        self.assertIn("planner leave", s["report"])
+        self.assertEqual(self.robot.calls, [])
+
+    def test_stands_down_before_moving_if_taken_over_mid_incident(self):
+        robot = self.robot
+        client = FakeClient([([block("tool_use", id="1", name="back_up", input={"distance_m": 0.3})], "tool_use")])
+        create = client._create
+
+        def planner_starts_while_claude_thinks(**kw):
+            robot.job = {"job_name": "planner leave", "state": "running"}
+            return create(**kw)
+        client.messages = NS(create=planner_starts_while_claude_thinks)
+        self.agent._client = client
+        self.assertTrue(self.agent.start_incident(job=robot.job))
+        for _ in range(200):
+            if self.agent.incident is None:
+                break
+            time.sleep(0.02)
+        s = self.agent.incidents()[0]
+        self.assertEqual(s["outcome"], "nothing_to_do")
+        self.assertEqual(robot.calls, [])                # the back-up never happened
+        self.assertEqual(len(client.requests), 1)
+
+    def test_someone_else_resuming_the_same_job_is_a_take_over(self):
+        aborted = self.robot.job
+        self.robot.job = {**aborted, "state": "running"}
+        s = self._run([], job=aborted)
+        self.assertEqual(s["outcome"], "nothing_to_do")
+
     def test_daily_limit_stops_before_calling(self):
         self.ledger.record("claude-haiku-5-5", {"input_tokens": 20_000_000}, "old")   # $2
         s = self._run([], job=self.robot.job)
