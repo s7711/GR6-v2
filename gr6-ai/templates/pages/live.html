@@ -44,6 +44,14 @@
     <tbody></tbody>
   </table>
 </div>
+
+<h6 class="mt-4">Finds <span class="small text-body-secondary fw-normal">(planner: "where is this plant in the camera frame?" - box = Haiku's answer)</span></h6>
+<div class="table-responsive">
+  <table class="table table-sm align-middle" id="finds">
+    <thead><tr><th>Time</th><th>Plant</th><th>Camera frame</th><th>Reference</th><th>Answer</th><th class="text-end">Cost</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -105,6 +113,39 @@
     if (shownId === null && list.length) show(list[0].id);
   }
 
+  function findThumb(id, f) {
+    const a = el("a"); a.href = `/api/finds/${id}/frame.jpg`; a.target = "_blank";
+    const w = el("div"); w.style.cssText = "position:relative;width:160px;display:inline-block";
+    const i = el("img"); i.src = a.href; i.loading = "lazy"; i.style.cssText = "width:160px;display:block"; w.appendChild(i);
+    const [fw, fh] = f.frame_size || [640, 480];
+    if (f.in_view && f.box) {
+      const [x0, y0, x1, y1] = f.box, b = el("div");
+      b.style.cssText = `position:absolute;border:2px solid #f0f;left:${100 * x0 / fw}%;top:${100 * y0 / fh}%;width:${100 * (x1 - x0) / fw}%;height:${100 * (y1 - y0) / fh}%`;
+      w.appendChild(b);
+    }
+    a.appendChild(w); return a;
+  }
+
+  async function loadFinds() {
+    const r = await fetch("/api/finds?limit=60"); const list = await r.json();
+    const tb = $("finds").querySelector("tbody"); tb.replaceChildren();
+    for (const f of list) {
+      const tr = el("tr");
+      const id = f.id, t = id.replace(/^(\d\d)(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d).*/, "20$1-$2-$3 $4:$5:$6");
+      tr.appendChild(el("td", "small text-nowrap", t));
+      tr.appendChild(el("td", null, f.name || ""));
+      const c1 = el("td"); c1.appendChild(findThumb(id, f)); tr.appendChild(c1);
+      const c2 = el("td"), ra = el("a"); ra.href = `/api/finds/${id}/reference.jpg`; ra.target = "_blank";
+      const ri = el("img"); ri.src = ra.href; ri.loading = "lazy"; ri.style.cssText = "height:90px"; ra.appendChild(ri); c2.appendChild(ra); tr.appendChild(c2);
+      const c3 = el("td", "small");
+      const ok = f.ok === false ? ["danger", "error"] : f.in_view ? ["success", `seen ${(f.confidence ?? 0).toFixed(2)}`] : ["secondary", "not seen"];
+      c3.appendChild(el("span", `badge text-bg-${ok[0]} me-1`, ok[1]));
+      c3.appendChild(document.createTextNode(f.note || f.reason || "")); tr.appendChild(c3);
+      tr.appendChild(el("td", "text-end small", f.usd != null ? `$${f.usd.toFixed(4)}` : ""));
+      tb.appendChild(tr);
+    }
+  }
+
   function badges(st) {
     $("enabled").checked = st.enabled;
     const busy = st.busy;
@@ -151,7 +192,7 @@
       body: JSON.stringify({ note: $("note").value }) });
     const j = await r.json(); if (!j.ok) alert(j.reason);
   };
-  loadPast(); connect();
+  loadPast(); connect(); loadFinds(); setInterval(loadFinds, 30000);
 })();
 </script>
 {% endblock %}

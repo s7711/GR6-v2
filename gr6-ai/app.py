@@ -22,6 +22,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 import agent as agent_module  # noqa: E402
+import finder  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import robot_io  # noqa: E402
 from shared.config import load_config  # noqa: E402
@@ -32,6 +33,7 @@ from shared.web import manager_url, register_pages, service_url, use_shared_stat
 
 PAGES_DIR = HERE / "templates" / "pages"
 ROBOT_MD = HERE / "ROBOT.md"
+FIND_MD = HERE / "FIND.md"              # the brief for /api/find (finder.py)
 KEY_CHECK_S = 6 * 3600
 WS_HZ = 2
 IID = re.compile(r"^\d{6}_\d{6}$")
@@ -161,6 +163,56 @@ def api_incident_before_img(iid, name):
     if not IID.match(iid) or not BEFORE_IMG.match(name):
         abort(404)
     p = brain.dir / iid / "before" / name
+    if not p.exists():
+        abort(404)
+    return send_file(p, max_age=3600)
+
+
+@app.post("/api/find")
+def api_find():
+    """Find the thing in a reference photo in a camera frame (finder.py, brief
+    FIND.md). Multipart: reference (JPEG, required), frame (JPEG; the live
+    camera if left out), name (optional). Each call is kept in data/finds/."""
+    ref = request.files.get("reference")
+    if ref is None:
+        return jsonify({"ok": False, "reason": "no reference photo"}), 400
+    ref_jpeg = ref.read()
+    frame_file = request.files.get("frame")
+    frame_jpeg = frame_file.read() if frame_file else robot.camera_jpeg()
+    if not frame_jpeg:
+        return jsonify({"ok": False, "reason": "no camera frame"}), 503
+    name = str(request.form.get("name") or "")[:100]
+    result = finder.find(brain.client(), cfg, ledger, FIND_MD.read_text(), ref_jpeg, frame_jpeg, name)
+    stamp = datetime.datetime.now().strftime("%y%m%d_%H%M%S_%f")[:-3]
+    d = DATA_DIR / "finds" / stamp
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "reference.jpg").write_bytes(ref_jpeg)
+    (d / "frame.jpg").write_bytes(frame_jpeg)
+    (d / "answer.json").write_text(json.dumps({"name": name, **result}, indent=1))
+    return jsonify({**result, "id": stamp})
+
+
+FIND_ID = re.compile(r"^\d{6}_\d{6}_\d{3}$")
+
+
+@app.get("/api/finds")
+def api_finds():
+    """The kept /api/find calls, newest first (answer.json of each)."""
+    out = []
+    for d in sorted((DATA_DIR / "finds").glob("*"), reverse=True)[:int(request.args.get("limit", 100))]:
+        if FIND_ID.match(d.name) and (d / "answer.json").exists():
+            try:
+                out.append({"id": d.name, **json.loads((d / "answer.json").read_text())})
+            except ValueError:
+                pass
+    return jsonify(out)
+
+
+@app.get("/api/finds/<fid>/<which>.jpg")
+def api_find_img(fid, which):
+    if not FIND_ID.match(fid) or which not in ("reference", "frame"):
+        abort(404)
+    p = DATA_DIR / "finds" / fid / f"{which}.jpg"
     if not p.exists():
         abort(404)
     return send_file(p, max_age=3600)

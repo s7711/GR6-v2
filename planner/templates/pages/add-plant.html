@@ -1,0 +1,172 @@
+{# title: Add a plant #}
+{% extends "planner_base.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-12 col-md-8 col-lg-6">
+    {% if not is_https %}
+    <div class="alert alert-warning">This page needs the secure address. <a href="{{ https_url }}pages/add-plant">Open it here</a>.</div>
+    {% endif %}
+
+    <p class="mb-2">Put the plant in the circle and <strong>stand about {{ '%g' % stand_off_m }} m back</strong>,
+      crouch low and hold the phone upright, so the photo shows the walls, windows and doors behind it.
+      That's what lets the robot find it.</p>
+
+    <div class="position-relative bg-black rounded overflow-hidden mb-2 mx-auto" id="viewer" style="aspect-ratio: 3 / 4; max-height: 70vh;">
+      <video id="video" autoplay playsinline muted class="w-100 h-100" style="object-fit: cover;"></video>
+      <img id="still" class="w-100 h-100 d-none position-absolute top-0 start-0" style="object-fit: cover;" alt="">
+      <svg id="frame" class="position-absolute top-0 start-0 w-100 h-100" viewBox="0 0 300 400" preserveAspectRatio="none" style="pointer-events: none;">
+        <circle id="ring" cx="150" cy="260" r="55" fill="none" stroke="white" stroke-width="3" stroke-dasharray="8 6" opacity="0.9"/>
+      </svg>
+      <div id="cam-msg" class="position-absolute top-50 start-50 translate-middle text-white text-center small px-3"></div>
+    </div>
+
+    <div class="small mb-3" id="sensors">
+      <span id="loc" class="badge text-bg-secondary">Location —</span>
+      <span id="cmp" class="badge text-bg-secondary">Compass —</span>
+    </div>
+
+    <div class="d-flex gap-2 mb-3">
+      <button id="shoot" class="btn btn-primary btn-lg flex-grow-1" disabled>Take photo</button>
+      <button id="retake" class="btn btn-outline-secondary btn-lg d-none">Retake</button>
+      <label class="btn btn-outline-secondary btn-lg d-none" id="file-label">
+        Camera<input type="file" accept="image/*" capture="environment" id="file" hidden>
+      </label>
+    </div>
+
+    <div id="details" class="d-none">
+      <div class="mb-3">
+        <label class="form-label" for="name">Name</label>
+        <input class="form-control" id="name" maxlength="60" placeholder="e.g. Pots by the pool">
+      </div>
+      <p class="small text-body-secondary">{{ '%g' % defaults.amount_l }} litre each time. You can change this on the Plants page.</p>
+      <button id="save" class="btn btn-success btn-lg w-100">Water this</button>
+      <div id="save-msg" class="small mt-2"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block pagescripts %}
+<script>
+const video = document.getElementById("video"), still = document.getElementById("still");
+const shoot = document.getElementById("shoot"), retake = document.getElementById("retake");
+const camMsg = document.getElementById("cam-msg");
+let fix = null, heading = null, captured = null;   // captured: {photo, thumb, fix, heading}
+
+// ---- camera: live view with the framing circle; the phone's own camera app as a fallback
+// The view takes the stream's own shape (portrait on a phone held upright),
+// so what's in the view is what's in the photo. The circle sits low (65% down)
+// so the phone points nearly level and the photo keeps the walls, windows and
+// doors behind the plant - those are what the vision maps match.
+function fitView(w, h) {
+  if (!w || !h) return;
+  document.getElementById("viewer").style.aspectRatio = `${w} / ${h}`;
+  document.getElementById("frame").setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const ring = document.getElementById("ring");
+  ring.setAttribute("cx", w / 2); ring.setAttribute("cy", h * 0.65);
+  ring.setAttribute("r", 0.18 * Math.min(w, h));
+  ring.setAttribute("stroke-width", 0.01 * Math.min(w, h));
+}
+video.addEventListener("loadedmetadata", () => fitView(video.videoWidth, video.videoHeight));
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(
+      {video: {facingMode: {ideal: "environment"}, width: {ideal: 1600}, height: {ideal: 1200}}, audio: false});
+    video.srcObject = stream;
+    shoot.disabled = false;
+  } catch (e) {
+    camMsg.textContent = "Can't open the camera here. Use the Camera button.";
+    document.getElementById("file-label").classList.remove("d-none");
+    shoot.classList.add("d-none");
+  }
+}
+
+function jpegFrom(source, w, h, maxW) {
+  const scale = Math.min(1, maxW / w);
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+  c.getContext("2d").drawImage(source, 0, 0, c.width, c.height);
+  return new Promise(res => c.toBlob(res, "image/jpeg", 0.88));
+}
+
+async function keep(source, w, h) {
+  captured = {photo: await jpegFrom(source, w, h, 1600), thumb: await jpegFrom(source, w, h, 400),
+              fix: fix, heading: heading};
+  still.src = URL.createObjectURL(captured.photo);
+  still.classList.remove("d-none");
+  shoot.classList.add("d-none");
+  retake.classList.remove("d-none");
+  document.getElementById("details").classList.remove("d-none");
+}
+
+shoot.onclick = () => keep(video, video.videoWidth, video.videoHeight);
+retake.onclick = () => {
+  captured = null;
+  still.classList.add("d-none");
+  retake.classList.add("d-none");
+  if (video.srcObject) shoot.classList.remove("d-none");
+  document.getElementById("details").classList.add("d-none");
+};
+document.getElementById("file").onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const img = await createImageBitmap(f);
+  fitView(img.width, img.height);
+  keep(img, img.width, img.height);
+};
+
+// ---- location
+const locEl = document.getElementById("loc");
+if ("geolocation" in navigator) {
+  navigator.geolocation.watchPosition((p) => {
+    fix = {lat: p.coords.latitude, lon: p.coords.longitude, accuracy_m: p.coords.accuracy, time: new Date(p.timestamp).toISOString()};
+    locEl.textContent = `Location ±${Math.round(p.coords.accuracy)} m`;
+    locEl.className = "badge " + (p.coords.accuracy <= 10 ? "text-bg-success" : "text-bg-warning");
+  }, (err) => {
+    locEl.textContent = err.code === 1 ? "Location: not allowed" : "Location: no fix";
+    locEl.className = "badge text-bg-danger";
+  }, {enableHighAccuracy: true, maximumAge: 2000, timeout: 30000});
+} else {
+  locEl.textContent = "Location: not available";
+  locEl.className = "badge text-bg-danger";
+}
+
+// ---- compass: the direction the back camera points (device -z), from the
+// absolute orientation's Z-X'-Y'' angles (W3C DeviceOrientation), projected
+// onto the horizontal. Independent of how the phone is held.
+const cmpEl = document.getElementById("cmp");
+function cameraHeading(a, b, g) {
+  const r = Math.PI / 180, cA = Math.cos(a * r), sA = Math.sin(a * r), sB = Math.sin(b * r), cG = Math.cos(g * r), sG = Math.sin(g * r);
+  const east = -(cA * sG + sA * sB * cG), north = -(sA * sG - cA * sB * cG);
+  if (Math.hypot(east, north) < 0.2) return null;   // pointing at the sky or the ground
+  return (Math.atan2(east, north) / r + 360) % 360;
+}
+window.addEventListener("deviceorientationabsolute", (e) => {
+  if (e.alpha === null) return;
+  heading = cameraHeading(e.alpha, e.beta, e.gamma);
+  cmpEl.textContent = heading === null ? "Compass: hold the phone upright" : `Compass ${Math.round(heading)}°`;
+  cmpEl.className = "badge " + (heading === null ? "text-bg-warning" : "text-bg-success");
+});
+setTimeout(() => { if (heading === null && cmpEl.textContent === "Compass —") { cmpEl.textContent = "Compass: none"; cmpEl.className = "badge text-bg-warning"; } }, 4000);
+
+// ---- save
+document.getElementById("save").onclick = async () => {
+  const msg = document.getElementById("save-msg");
+  if (!captured) return;
+  const fd = new FormData();
+  fd.append("photo", captured.photo, "photo.jpg");
+  fd.append("thumb", captured.thumb, "thumb.jpg");
+  fd.append("name", document.getElementById("name").value);
+  const f = captured.fix || {};
+  for (const [k, v] of Object.entries({lat: f.lat, lon: f.lon, accuracy_m: f.accuracy_m, fix_time: f.time, heading_deg: captured.heading}))
+    if (v !== null && v !== undefined) fd.append(k, v);
+  msg.textContent = "Saving…";
+  const r = await fetch("/api/plants", {method: "POST", body: fd});
+  if (r.ok) { location.href = "/"; }
+  else { msg.textContent = "Couldn't save: " + (await r.text()); }
+};
+
+startCamera();
+</script>
+{% endblock %}

@@ -311,6 +311,16 @@ heading toward needing their own organisation as the count grows) or a
 `jobs`-only step with nothing backing it in `navigate` (loses
 independent testability).
 
+**Photo (added 2026-12-28):** a sixth step type, `photo` (`label`), for
+the planner's after-watering picture (planner/planner-prd.md "How it
+runs"). Saves one frame from the camera's MJPEG stream as
+`<jobs_dir>/photos/<yymmdd_HHMMSS>_<label>.jpg`, served at
+`/photos/<file>`, swept with the logs after `log_retention_days`. It's
+instantaneous - start, save, advance - and a frame that can't be had is
+logged `skipped_no_photo` rather than failing the job, same reasoning as a
+refused fill. Not offered on the create-job page (only the planner makes
+these jobs); the pages just label it.
+
 ### Deferred: conditional steps
 
 The harder half of "water one plant" is the return trip: get to open

@@ -768,3 +768,42 @@ class TestStopDuringTimedStep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhotoStepTest(unittest.TestCase):
+    """A `photo` step (2026-12-28): instantaneous, never fails the job."""
+
+    def _runner(self, take_photo):
+        self.nav, self.hw = NavigateStub(), HardwareStub()
+        return JobRunner(self.nav.load_path, self.nav.start_path, self.nav.stop_path, self.nav.start_turn,
+                         self.nav.navigate_status, self.hw.pump_on, self.hw.waterbutt_go, self.hw.waterbutt_stop,
+                         self.hw.gnss_aruco_priority, self.hw.gnss_normal, now=FakeClock(), take_photo=take_photo)
+
+    def test_photo_then_next_step(self):
+        calls = []
+        r = self._runner(lambda label, job: calls.append((label, job)) or {"ok": True, "file": "x.jpg"})
+        r.go("trip", [{"type": "photo", "label": "after"}, {"path": "A"}])
+        self.assertEqual(calls, [("after", "trip")])
+        self.assertEqual(r.status()["current_step_index"], 1)
+        self.assertEqual(self.nav.loaded, ["A"])
+        self.assertEqual(r.status()["step_log"][0], {"index": 0, "type": "photo", "label": "after", "outcome": "ok", "file": "x.jpg"})
+
+    def test_last_step_photo_finishes_job(self):
+        r = self._runner(lambda label, job: {"ok": True, "file": "x.jpg"})
+        r.go("trip", [{"type": "photo", "label": "after"}])
+        self.assertEqual(r.status()["state"], "stopped_ok")
+
+    def test_failed_photo_is_skipped_not_aborted(self):
+        def boom(label, job):
+            raise RuntimeError("camera gone")
+        r = self._runner(boom)
+        r.go("trip", [{"type": "photo", "label": "after"}])
+        st = r.status()
+        self.assertEqual(st["state"], "stopped_ok")
+        self.assertEqual(st["step_log"][0]["outcome"], "skipped_no_photo")
+        self.assertIn("camera gone", st["step_log"][0]["reason"])
+
+    def test_no_photo_function(self):
+        r = self._runner(None)
+        r.go("trip", [{"type": "photo", "label": "after"}])
+        self.assertEqual(r.status()["step_log"][0]["outcome"], "skipped_no_photo")

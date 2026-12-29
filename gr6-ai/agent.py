@@ -31,7 +31,8 @@ POLL_S = 1.0
 JOB_WINDOW_S = 7200          # max_incidents_per_job counts incidents within this
 MAX_TOKENS = 8000
 WAIT_MAX_S = 120
-STEPS_AROUND = 6             # job steps shown either side of the failed one
+STEPS_AROUND = 6
+PLANNER_JOB_PREFIX = "planner "  # the planner's own jobs: it handles their failures itself (two controllers fight - 2026-12-28)             # job steps shown either side of the failed one
 
 
 def _tool(name, description, props=None, required=None):
@@ -153,7 +154,8 @@ class Agent:
                 self.poll_error = str(e)
                 continue
             if (prev_job == "running" and st.get("state") == "aborted"
-                    and st.get("job_name") != robot_io.MOVE_JOB and self.incident is None):
+                    and st.get("job_name") != robot_io.MOVE_JOB and self.incident is None
+                    and not str(st.get("job_name") or "").startswith(PLANNER_JOB_PREFIX)):
                 if prev_mission == "running":
                     logging.warning("[gr6-ai] job aborted inside a mission - not handled yet")
                 else:

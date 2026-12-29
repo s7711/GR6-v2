@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}GR6 — Planner{% endblock %}
+
+{# The shared header badges open ws:// connections to other services, which
+   an HTTPS page isn't allowed to do - so the planner shows only its own
+   battery badge, fetched through the planner (planner-prd.md "HTTPS"). #}
+{% block statusbadges %}
+<span id="planner-battery" class="badge text-bg-secondary" title="Battery voltage">&mdash;</span>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const el = document.getElementById("planner-battery");
+  async function poll() {
+    try {
+      const s = await (await fetch("/api/status")).json();
+      if (s.battery_v === null || s.battery_v === undefined) {
+        el.textContent = "—V";
+        el.className = "badge text-bg-secondary";
+        el.title = s.drive_seen ? "Battery voltage" : "Battery: drive isn't running";
+      } else {
+        el.textContent = s.battery_v.toFixed(1) + "V";
+        el.className = "badge " + (s.battery_low_v && s.battery_v < s.battery_low_v ? "text-bg-danger" : "text-bg-success");
+        el.title = "Battery voltage";
+      }
+    } catch (e) { /* planner restarting - try again next time */ }
+  }
+  poll();
+  setInterval(poll, 5000);
+})();
+</script>
+{% block pagescripts %}{% endblock %}
+{% endblock %}

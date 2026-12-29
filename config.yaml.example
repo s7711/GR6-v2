@@ -320,3 +320,25 @@ services:
       claude-haiku-5-5: [0.10, 0.50]
       claude-sonnet-5-5: [2.0, 10.0]
       claude-opus-5-5: [4.0, 20.0]
+
+  planner:
+    machine: [hassel]
+    unit: robot-planner.service
+    host: 0.0.0.0
+    port: 8019                       # plain HTTP: only the Certificate page and the CA download; everything else redirects to https_port
+    https_port: 8020                 # every page, HTTPS (mkcert certificate in planner/data/tls/) - see planner/planner-prd.md "HTTPS"
+    web_ui: true
+    # "Water this plant": phone photo -> robot trips. See planner/planner-prd.md.
+    default_amount_l: 1.0            # 0.5 or 1 litre - the tank holds 1 litre and must be empty before a fill
+    stand_off_m: 2.0                 # how far back the add-plant page asks you to stand; target = phone + this along the compass heading
+    pump_s_per_litre: 60
+    tank_l: 1.0
+    drain_s: 20                      # extra pumping on the last plant of each tankful, to be sure the tank is empty
+    spout_exit_m: [-0.308, 0.205, -0.300]   # from the xNAV, robot frame x forward, y right, z down (Ben 2026-12-27)
+    spout_landing_m: [-0.308, 1.205]        # where the jet lands on the ground, x forward, y right - first estimate (jet ~1 m right of the spout)
+    spout_arc_height_m: 0.9
+    # A trip (planner/trips.py) reuses the waterbutt paths and fill job as they are:
+    leave_path: Safe waterbutt leave
+    leave_heading_deg: 210           # turn before leave_path (as "Water kitchen bed 1" does)
+    return_path: Safe waterbutt return   # GNSS left on: no aruco-priority pause (12-29 - GNSS off/on puts the xNAV in gx mode)
+    fill_job: Fill with water        # QC turn + fill, run as it is after return_path

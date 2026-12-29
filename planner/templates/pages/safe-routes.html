@@ -1,0 +1,56 @@
+{# title: Safe routes #}
+{% extends "planner_base.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-12 col-md-10 col-lg-8">
+    <p class="text-body-secondary">The robot only plans over ground it has already driven: every navigate run and
+      every recording since the date below. Each trip starts at the end of the waterbutt's "safe leave" path.
+      The last leg, from the end of the driven ground to the plant, is off the known routes.</p>
+
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+      <button id="rebuild" class="btn btn-primary">Rebuild from the tracks</button>
+      <a id="viewer-link" class="btn btn-outline-secondary d-none" target="_blank">Show on the Map page</a>
+      <span id="rebuild-msg" class="small text-body-secondary"></span>
+    </div>
+
+    <div class="card mb-3"><div class="card-body small" id="info">Loading…</div></div>
+
+    <table class="table table-sm align-middle">
+      <thead><tr><th>Plant</th><th>Route</th><th>Last leg off the routes</th></tr></thead>
+      <tbody id="plans"></tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block pagescripts %}
+<script>
+function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+async function load() {
+  const r = await (await fetch("/api/routes")).json();
+  const i = r.info || {};
+  document.getElementById("info").innerHTML = r.built
+    ? `Driven ground: <strong>${i.driven_m2} m²</strong> (routes ${i.corridor_m2} m²)` +
+      (i.tracks ? ` from ${i.tracks} tracks since ${esc(i.since)}, built ${esc(i.built)} in ${i.seconds} s.` : ".")
+    : "Not built yet. Press <strong>Rebuild from the tracks</strong>.";
+  if (r.viewer_map) { const a = document.getElementById("viewer-link"); a.href = r.viewer_map; a.classList.remove("d-none"); }
+  document.getElementById("plans").innerHTML = r.plans.length ? r.plans.map(p => `
+    <tr><td>${esc(p.name)}</td>
+      <td>${p.ok ? `${p.length_m} m, ${p.points.length} points` : `<span class="text-danger">${esc(p.why)}</span>`}</td>
+      <td>${p.ok ? `${p.target_off_route_m} m` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="text-body-secondary">No plants yet.</td></tr>`;
+}
+
+document.getElementById("rebuild").onclick = async () => {
+  const msg = document.getElementById("rebuild-msg");
+  msg.textContent = "Rebuilding…";
+  const r = await fetch("/api/routes/rebuild", {method: "POST"});
+  msg.textContent = r.ok ? "Done." : "Couldn't rebuild: " + (await r.text());
+  load();
+};
+
+load();
+</script>
+{% endblock %}

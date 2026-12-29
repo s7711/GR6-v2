@@ -1,0 +1,31 @@
+{# title: Certificate help #}
+{% extends "planner_base.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-12 col-md-8 col-lg-6">
+    <h4>Let this phone trust the robot</h4>
+    <p>The planner uses a secure (https) address so the phone can tell it where a plant is. Each phone needs the
+      robot's certificate installed once. On Android:</p>
+    <ol>
+      <li class="mb-2"><a class="btn btn-primary" href="/ca.pem">Download the certificate</a></li>
+      <li class="mb-2">Open <strong>Settings</strong>, then <strong>Security</strong> (on some phones
+        <strong>Security &amp; privacy</strong>, then <strong>More security settings</strong>).</li>
+      <li class="mb-2">Tap <strong>Encryption &amp; credentials</strong>, then <strong>Install a certificate</strong>,
+        then <strong>CA certificate</strong>.</li>
+      <li class="mb-2">Tap <strong>Install anyway</strong>, then pick <strong>gr6-ca.crt</strong> from Downloads.</li>
+      <li class="mb-2">Open <a href="{{ https_url }}">the planner</a>. There should be no warning.</li>
+    </ol>
+    <p class="small text-body-secondary">The certificate only lets this phone trust the robot on your home network.
+      Installing it doesn't send anything anywhere. You can remove it later under
+      Encryption &amp; credentials, User credentials.</p>
+    {% if cert_expiry %}
+    <p class="small text-body-secondary">The robot's certificate expires on {{ cert_expiry }}.</p>
+    {% endif %}
+    {% if is_https %}
+    <p class="small text-body-secondary">Setting up another phone? Send it to
+      <a href="{{ http_cert_url }}">{{ http_cert_url }}</a>, which works before the certificate is installed.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

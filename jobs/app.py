@@ -10,13 +10,14 @@ import datetime
 import json
 import logging
 import math
+import re
 import sys
 import threading
 import time
 from pathlib import Path
 
 import requests
-from flask import Flask, abort, jsonify, request
+from flask import Flask, abort, jsonify, request, send_file
 from flask_sock import Sock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -69,6 +70,10 @@ NAVIGATE_PATHS_DIR = Path(__file__).resolve().parent.parent / navigate_cfg["path
 NAVIGATE_BASE_URL = peer_url("navigate")  # server-to-server, see navigate/app.py's own DRIVE_BASE_URL comment
 WATERBUTT_BASE_URL = peer_url("waterbutt")  # server-to-server - "fill" steps talk to waterbutt directly, it's a peer service like navigate, not owned by navigate the way drive is
 OXTSNAV_BASE_URL = peer_url("oxts-nav")  # server-to-server - a `pause` step's own aruco_priority flag calls oxts-nav's /gnss endpoints directly, same peer-service reasoning as WATERBUTT_BASE_URL above (oxts-nav, not navigate, is the sole owner of the actual GNSS state - see navigate/app.py's own "Aruco priority" comment)
+CAMERA_BASE_URL = peer_url("camera") if "camera" in cfg["services"] else None  # `photo` steps - one frame from its MJPEG stream
+PHOTOS_DIR = JOBS_DIR / "photos"
+PHOTO_TIMEOUT_S = 5.0
+PHOTO_NAME = re.compile(r"^[0-9]{6}_[0-9]{6}_[A-Za-z0-9_-]{0,40}\.jpg$")
 OXTSNAV_TIMEOUT_S = 0.5  # matches navigate/app.py's own OXTSNAV_TIMEOUT_S for the same calls
 
 app = Flask(__name__)
@@ -212,9 +217,44 @@ def gnss_normal():
         logging.warning("[jobs] Couldn't reach oxts-nav to restore normal GNSS")
 
 
+def _camera_jpeg():
+    """One JPEG from the camera's MJPEG stream, or None - same as
+    gr6-ai/robot_io.py's camera_jpeg."""
+    if CAMERA_BASE_URL is None:
+        return None
+    with requests.get(f"{CAMERA_BASE_URL}/camera.mjpg", stream=True, timeout=PHOTO_TIMEOUT_S) as r:
+        buf, t0 = b"", time.time()
+        for chunk in r.iter_content(16384):
+            buf += chunk
+            a = buf.find(b"\xff\xd8")
+            b = buf.find(b"\xff\xd9", a + 2) if a >= 0 else -1
+            if b > 0:
+                return buf[a:b + 2]
+            if time.time() - t0 > PHOTO_TIMEOUT_S or len(buf) > 4_000_000:
+                return None
+    return None
+
+
+def take_photo(label, job_name):
+    """For `photo` steps: saves one camera frame as photos/<stamp>_<label>.jpg
+    (served at /photos/<file>) - see control.py's module docstring."""
+    try:
+        jpeg = _camera_jpeg()
+    except requests.exceptions.RequestException as e:
+        return {"ok": False, "reason": f"couldn't reach the camera: {e}"}
+    if not jpeg:
+        return {"ok": False, "reason": "no frame from the camera"}
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", label)[:40]
+    name = f"{datetime.datetime.now().strftime('%y%m%d_%H%M%S')}_{safe}.jpg"
+    PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
+    (PHOTOS_DIR / name).write_bytes(jpeg)
+    return {"ok": True, "file": name}
+
+
 runner = JobRunner(
     load_path, start_path, stop_path, start_turn, navigate_status,
     pump_on, waterbutt_go, waterbutt_stop, gnss_aruco_priority, gnss_normal,
+    take_photo=take_photo,
 )
 
 # Every log line goes through log_writer (shared/queued_writer.py) rather
@@ -248,13 +288,16 @@ def _append_log(entry: dict):
 
 def _sweep_old_logs():
     """Run once at startup — logs accumulate (unlike navigate's single
-    overwritten debug log), so old ones need actual cleanup."""
-    if not LOGS_DIR.exists():
-        return
+    overwritten debug log), so old ones need actual cleanup. `photo`
+    steps' pictures go the same way: whoever wants one (planner) copies
+    it at the end of the job."""
     cutoff = time.time() - service_cfg["log_retention_days"] * 86400
-    for file in LOGS_DIR.glob("*.jsonl"):
-        if file.stat().st_mtime < cutoff:
-            file.unlink()
+    for folder, pattern in ((LOGS_DIR, "*.jsonl"), (PHOTOS_DIR, "*.jpg")):
+        if not folder.exists():
+            continue
+        for file in folder.glob(pattern):
+            if file.stat().st_mtime < cutoff:
+                file.unlink()
 
 
 def _tick_loop():
@@ -414,6 +457,14 @@ def api_save_job(name):
     except jobs_module.InvalidJobName:
         abort(400)
     return jsonify({"warnings": warnings})
+
+
+@app.route("/photos/<name>")
+def photo_file(name):
+    """A `photo` step's picture (take_photo)."""
+    if not PHOTO_NAME.match(name) or not (PHOTOS_DIR / name).exists():
+        abort(404)
+    return send_file(PHOTOS_DIR / name, mimetype="image/jpeg", max_age=3600)
 
 
 @app.route("/api/jobs/<name>", methods=["DELETE"])

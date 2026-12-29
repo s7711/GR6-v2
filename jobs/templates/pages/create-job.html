@@ -120,7 +120,7 @@ const jobName = params.get("name");
 // stays answerable even then.
 const STEP_COLORS = ["#0d6efd", "#dc3545", "#198754", "#fd7e14", "#6f42c1"];
 
-const STEP_LABELS = { pause: "Pause", water: "Water (stationary)", fill: "Fill water butt", turn_to_heading: "Turn to heading" };
+const STEP_LABELS = { pause: "Pause", water: "Water (stationary)", fill: "Fill water butt", turn_to_heading: "Turn to heading", photo: "Photo" };
 // Fill is a real waterbutt API call (see waterbutt/control.py's own
 // DURATIONS_S allow-list) - 60s isn't one of the values it accepts, so
 // it gets its own shorter list rather than a duration that would always
@@ -185,6 +185,7 @@ function stepCellHtml(step) {
       ${sweepField}
       ${arucoField}`;
   }
+  if (step.type === "photo") return `${STEP_LABELS[step.type]} &mdash; ${step.label || ""}`;
   return `${STEP_LABELS[step.type]} &mdash; ${step.duration_s}s`;
 }
 

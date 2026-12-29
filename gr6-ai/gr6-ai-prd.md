@@ -107,3 +107,13 @@ correctly, called status once and finished. $0.00125.
 - A real abort: drive at an obstacle with the stop on, let it recover.
 - Replay saved incidents through Sonnet to compare judgement.
 - Missions; planning.
+
+## Find (added 2026-12-28)
+
+`POST /api/find` (multipart: `reference` JPEG, `frame` JPEG or the live
+camera, `name`): is the thing in the reference photo in the frame, and
+where does it meet the ground? One Claude call, no tools, structured
+output; brief `FIND.md`, code `finder.py`, model `find_model` (default
+`model`), effort `find_effort` (default `effort`). Same ledger (tagged
+"find") and daily limit. Each call is kept in `data/finds/<stamp>/`. Used
+by the planner (planner/planner-prd.md "Claude's part").

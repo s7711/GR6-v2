@@ -34,6 +34,10 @@ waterbutt/data/
 # network/network-prd.md
 network/recovery.json
 
+# Plants, their photos and the planner's HTTPS certificate + key - this
+# robot's real garden data, see planner/planner-prd.md
+planner/data/
+
 # Persisted occupancy grid — this robot's real garden data, see
 # map-manager-prd.md
 map-manager/data/

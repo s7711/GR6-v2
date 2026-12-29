@@ -48,6 +48,13 @@ tick() route a swept `water` step's final turn-back through
 _tick_navigate_step (the same polling used for run_path/
 turn_to_heading) instead of _tick_timed once the timed phases are
 done.
+
+A `photo` step (added 2026-12-28, for planner's after-watering photo -
+see planner/planner-prd.md) saves the current camera frame under a label
+(take_photo is injected like the rest) and moves straight on. It's
+instantaneous, and a photo that can't be taken is logged
+"skipped_no_photo" rather than failing the job - same reasoning as a
+refused fill: a missing picture shouldn't strand the robot mid-trip.
 """
 
 import logging
@@ -78,7 +85,8 @@ SWEEP_RETARGET_PERIOD_S = 1.0
 
 class JobRunner:
     def __init__(self, load_path, start_path, stop_path, start_turn, navigate_status,
-                 pump_on, waterbutt_go, waterbutt_stop, gnss_aruco_priority, gnss_normal, now=time.monotonic):
+                 pump_on, waterbutt_go, waterbutt_stop, gnss_aruco_priority, gnss_normal, now=time.monotonic,
+                 take_photo=None):
         self.load_path = load_path              # (path_name) -> {"ok": bool, "reason": ...}
         self.start_path = start_path            # () -> {"ok": bool, "reason": ...}
         self.stop_path = stop_path              # () -> None - also stops a turn_to_heading step, see navigate's /control/stop
@@ -90,6 +98,7 @@ class JobRunner:
         self.gnss_aruco_priority = gnss_aruco_priority  # () -> None - best-effort, see class docstring
         self.gnss_normal = gnss_normal                  # () -> None - best-effort, see class docstring
         self.now = now
+        self.take_photo = take_photo            # (label, job_name) -> {"ok": bool, "file": ..., "reason": ...}
         self.lock = threading.RLock()
         self._reset()
 
@@ -177,6 +186,8 @@ class JobRunner:
             return {"type": "turn_to_heading", "heading_deg": step["heading_deg"], "tolerance_deg": step.get("tolerance_deg")}
         if step_type == "water":
             return {"type": "water", "duration_s": step.get("duration_s"), "sweep_deg": step.get("sweep_deg", 0)}
+        if step_type == "photo":
+            return {"type": "photo", "label": step.get("label", "")}
         return {"type": step_type, "duration_s": step.get("duration_s")}
 
     def _start_current_step(self, step_index: int):
@@ -209,6 +220,8 @@ class JobRunner:
                 self._water_sweep_started_at = None
                 self._water_last_retarget_at = None
             self._start_water_sweep(step_index, phases)
+        elif step_type == "photo":
+            self._take_photo_step(step_index, step)
         elif step_type == "fill":
             result = self.waterbutt_go(step["duration_s"])
             if not result.get("ok"):
@@ -219,6 +232,30 @@ class JobRunner:
                 return
             with self.lock:
                 self.step_deadline = self.now() + step["duration_s"]
+
+    def _take_photo_step(self, step_index: int, step: dict):
+        """Takes the photo and moves on - see the module docstring."""
+        label = str(step.get("label", ""))
+        if self.take_photo is None:
+            result = {"ok": False, "reason": "photos aren't set up in this jobs service"}
+        else:
+            try:
+                result = self.take_photo(label, self.job_name)
+            except Exception as e:     # never let a camera problem kill the tick thread
+                result = {"ok": False, "reason": str(e)}
+        next_step_index = None
+        with self.lock:
+            if self.state != "running" or self.current_step_index != step_index:
+                return
+            entry = {"index": step_index, **self._step_summary(step_index)}
+            if result.get("ok"):
+                entry.update(outcome="ok", file=result.get("file"))
+            else:
+                entry.update(outcome="skipped_no_photo", reason=result.get("reason", "no photo"))
+            self.step_log.append(entry)
+            next_step_index = self._advance(step_index)
+        if next_step_index is not None:
+            self._start_current_step(next_step_index)
 
     def _start_run_path_step(self, step_index: int, step: dict):
         # Stamped up front, before the (blocking, real network I/O)
