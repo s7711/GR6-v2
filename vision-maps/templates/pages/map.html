@@ -55,11 +55,16 @@
           <option value="rgb">Colour: image</option>
           <option value="sigma">Colour: uncertainty</option>
           <option value="nobs">Colour: observations</option>
+          <option value="rel" id="relOpt" disabled>Colour: reliability</option>
           <option value="height">Colour: height</option>
         </select></div>
         <div class="col-12">
           <label class="form-label small mb-0">Show landmarks with uncertainty below <b id="sigVal"></b></label>
           <input id="sigMax" type="range" class="form-range" min="0" max="100" value="100">
+        </div>
+        <div class="col-12 d-none" id="relWrap" title="Pessimistic reliability (orb_map/reliability.py): the hit rate we are 90% sure the landmark reaches when it should be found. Log scale, 0.001 to 1; never-tested landmarks are hidden once this is above any.">
+          <label class="form-label small mb-0">Show landmarks with reliability at least <b id="relVal"></b></label>
+          <input id="relMin" type="range" class="form-range" min="0" max="300" value="0">
         </div>
         <div class="col-6">
           <label class="form-label small mb-0">Point size</label>
@@ -148,7 +153,7 @@ controls.enableDamping = true;
 const grid = new THREE.GridHelper(40, 40, 0x444444, 0x2a2a2a);
 scene.add(grid);
 
-let M = null, pts = null, P = null, C = null, A = null, shownIdx = null;
+let M = null, pts = null, P = null, C = null, A = null, R = null, shownIdx = null;
 let insPts = null, insLines = null;
 let camPts = null, camLines = null, selMarker = null, selRays = null, selected = null, lastOverlay = null;
 const sigSlider = document.getElementById("sigMax");
@@ -171,6 +176,7 @@ function pointColour(i, mode) {
   if (mode === "rgb") return [C[3 * i] / 255, C[3 * i + 1] / 255, C[3 * i + 2] / 255];
   if (mode === "sigma") return heat(Math.log10(Math.max(A[3 * i], 0.01) / 0.01) / 2);   // 1 cm green .. 1 m red
   if (mode === "nobs") return heat(1 - Math.min(1, (A[3 * i + 1] - 3) / 20));            // 3 obs red .. 23+ green
+  if (mode === "rel") return R && isFinite(R[i]) ? heat(-Math.log10(Math.max(R[i], 0.001)) / 3) : [0.55, 0.55, 0.55];  // 0.001 red .. 1 green (log); grey = never tested
   const up = -P[3 * i + 2];                                                                 // height: blue low .. white high
   const t = Math.min(1, Math.max(0, (up + 0.5) / 4));
   return [0.3 + 0.7 * t, 0.4 + 0.6 * t, 1];
@@ -181,8 +187,11 @@ function rebuildPoints() {
   if (pts) { scene.remove(pts); pts.geometry.dispose(); }
   const mode = document.getElementById("colourSel").value, sMax = sigFromSlider();
   document.getElementById("sigVal").textContent = isFinite(sMax) ? (sMax < 1 ? (100 * sMax).toFixed(0) + " cm" : sMax.toFixed(1) + " m") : "any";
+  const rPos = R ? +document.getElementById("relMin").value : 0;            // 0 = any, 1..300 = 0.001..1 (log)
+  const rMin = rPos > 0 ? Math.pow(10, (rPos - 300) / 100) : 0;
+  document.getElementById("relVal").textContent = rMin > 0 ? (rMin < 0.01 ? rMin.toFixed(4) : rMin < 0.1 ? rMin.toFixed(3) : rMin.toFixed(2)) : "any";
   const n = M.n, keep = [];
-  for (let i = 0; i < n; i++) if (A[3 * i] < sMax) keep.push(i);
+  for (let i = 0; i < n; i++) if (A[3 * i] < sMax && (rMin <= 0 || R[i] >= rMin)) keep.push(i);
   shownIdx = keep;
   const pos = new Float32Array(3 * keep.length), col = new Float32Array(3 * keep.length);
   keep.forEach((i, k) => {
@@ -249,21 +258,25 @@ async function loadMap(name) {
   // blank the old map at once, so it's never mistaken for the new one
   clearSelection();
   [pts, camPts, camLines, insPts, insLines].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
-  pts = camPts = camLines = insPts = insLines = null; M = P = C = A = null;
+  pts = camPts = camLines = insPts = insLines = null; M = P = C = A = R = null;
   document.getElementById("stats").textContent = "";
   setLoading(`Loading ${name}... (the first load of a map works out colours and can take a minute)`);
   let m, arrays;
   try {
     m = await (await fetch("/api/map" + q)).json();
     arrays = await Promise.all([bin("/api/points.bin" + q, Float32Array), bin("/api/colours.bin" + q, Uint8Array),
-                                bin("/api/attrs.bin" + q, Float32Array)]);
+                                bin("/api/attrs.bin" + q, Float32Array),
+                                m.has_reliability ? bin("/api/reliability.bin" + q, Float32Array) : null]);
   } catch (err) {
     if (seq === loadSeq) setLoading(`Couldn't load ${name}: ${err}`);
     return;
   }
   if (seq !== loadSeq) return;                 // another map was picked meanwhile
-  M = m; [P, C, A] = arrays; M.q = q;
+  M = m; [P, C, A, R] = arrays; M.q = q;
   setLoading(null);
+  document.getElementById("relWrap").classList.toggle("d-none", !R);
+  document.getElementById("relOpt").disabled = !R;
+  if (!R && document.getElementById("colourSel").value === "rel") document.getElementById("colourSel").value = "rgb";
   rebuildPoints(); buildCameras();
   // start looking at the camera track from above and to the south
   const box = new THREE.Box3().setFromBufferAttribute(camPts.geometry.attributes.position);
@@ -325,6 +338,8 @@ async function selectLandmark(i) {
     `<b>Landmark ${L.i}</b>: ${L.n_obs} observations from ${recs} recording(s); ` +
     `uncertainty (worst axis) <b>${(100 * L.sigma_max).toFixed(1)} cm</b>; triangulation angle ${L.tri_angle}&deg;; ` +
     `range ${Math.min(...L.obs.map(o => o.range_m)).toFixed(1)}-${Math.max(...L.obs.map(o => o.range_m)).toFixed(1)} m. ` +
+    (L.reliability ? `Reliability <b>${L.reliability.score.toPrecision(2)}</b> (${L.reliability.hits} hits in ${L.reliability.visits} visits). ` :
+      (M.has_reliability ? "Reliability: never tested. " : "")) +
     `Thumbnails below in time order (octave, residual px).`;
   const box = document.getElementById("thumbs");
   L.obs.forEach(o => {
@@ -457,6 +472,7 @@ document.getElementById("infoSave").onclick = async () => {
 };
 document.getElementById("colourSel").onchange = rebuildPoints;
 sigSlider.oninput = () => rebuildPoints();
+document.getElementById("relMin").oninput = () => rebuildPoints();
 document.getElementById("ptSize").oninput = e => { if (pts) pts.material.size = +e.target.value / 200; };
 document.getElementById("showCams").onchange = setCamsVisible;
 document.getElementById("showIns").onchange = setCamsVisible;

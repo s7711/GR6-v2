@@ -20,6 +20,8 @@
 #                    the map keeps its lens. Recommended (tests 13/14):
 #                    MAPPER=colmap4 PRIOR_SIGMA=0.02 REFINE_FOCAL=1.
 #   SEED=N           with colmap4: the mapper's random seed.
+#   SCALE=S          prep/sift: keyframes shrunk by S (0.5: 320x240) and the
+#                    camera scaled to match; give the data a new name, e.g. pool4-320.
 #   THREADS (3), MAX_FEATURES (SIFT, 4096)
 #   VISION_PY  python with numpy/cv2/matplotlib (default: the repo venv, else ~/venv-torch)
 #   TORCH_PY   python with torch, for XFeat (default ~/venv-torch)
@@ -72,7 +74,7 @@ mkdir -p ../data/logs
 echo "=== $(date -Is) $MAP on $(hostname): COLMAP $VER, $TH threads"
 if [ $KIND = sift ] || [ $KIND = prep ]; then
   echo "=== $(date -Is) prepare" &&
-  $P prepare.py "$SRC" "$WS" &&
+  $P prepare.py "$SRC" "$WS" ${SCALE:+--scale $SCALE} &&
   echo "=== $(date -Is) SIFT features" &&
   rm -f "$WS/database.db" &&
   $C feature_extractor --database_path "$WS/database.db" --image_path "$WS/images" \

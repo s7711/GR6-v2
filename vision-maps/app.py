@@ -5,7 +5,8 @@ see its ORB features, the map's observations in it, and every landmark
 projected with the INS pose.
 
 Maps are folders under vision-maps/data/maps/<name>/: map.npz (triangulate.py
-output), info.json (how it was made, and a comment), cached colours.
+output), info.json (how it was made, and a comment), cached colours, and
+reliability.npz if orb_map/reliability.py has scored the map.
 Kept out of aruco on purpose: loading a map takes hundreds of MB, and the
 first colour pass is CPU-heavy - not for the live pose service. See
 vision-maps/vision-maps-prd.md.
@@ -98,6 +99,12 @@ class Map:
         self.kf_starts = np.searchsorted(self.obs_kf[order], np.arange(len(self.kf_p) + 1))
         self.centre = np.median(self.kf_p, axis=0)
         self.colours = self._colours()
+        rp = MAPS / name / "reliability.npz"           # orb_map/reliability.py; NaN = never tested
+        if rp.exists():
+            with np.load(rp) as r:
+                self.rel, self.rel_visits, self.rel_hits = r["rel"].astype(np.float32), r["visits"], r["hits"]
+        else:
+            self.rel = self.rel_visits = self.rel_hits = None
 
     def frame_path(self, kf):
         f = self.kf_file[kf]
@@ -198,7 +205,7 @@ def api_map():
     fwd = m.kf_R_nC[:, :, 2]                       # camera z axis in NED
     return jsonify(name=m.name, n=len(m.P), n_kf=len(m.kf_p), centre=m.centre.tolist(),
                    cams=(m.kf_p - m.centre).round(3).tolist(), fwd=fwd.round(3).tolist(),
-                   kf_rec=list(map(str, m.kf_rec)),
+                   kf_rec=list(map(str, m.kf_rec)), has_reliability=m.rel is not None,
                    cams_ins=None if m.kf_p_ins is None else (m.kf_p_ins - m.centre).round(3).tolist())
 
 
@@ -224,6 +231,15 @@ def api_attrs():
     return _bin(np.c_[m.sigma, m.n_obs, m.tri].astype(np.float32))
 
 
+@app.route("/api/reliability.bin")
+def api_reliability():
+    """Per landmark reliability (float32, 0-1, NaN = never tested); 404 if the map has none."""
+    m = _map()
+    if m.rel is None:
+        abort(404)
+    return _bin(m.rel)
+
+
 @app.route("/api/landmark/<int:i>")
 def api_landmark(i):
     m = _map()
@@ -235,7 +251,9 @@ def api_landmark(i):
             "range_m": round(float(np.linalg.norm(m.P[i] - m.kf_p[m.obs_kf[j]])), 2)} for j in o]
     obs.sort(key=lambda r: m.kf_t[r["kf"]])
     return jsonify(i=i, point=(m.P[i] - m.centre).round(3).tolist(), sigma_max=round(float(m.sigma[i]), 3),
-                   tri_angle=round(float(m.tri[i]), 1), n_obs=int(m.n_obs[i]), obs=obs)
+                   tri_angle=round(float(m.tri[i]), 1), n_obs=int(m.n_obs[i]), obs=obs,
+                   reliability=None if m.rel is None or not np.isfinite(m.rel[i]) else
+                   {"score": float(f"{m.rel[i]:.3g}"), "hits": round(float(m.rel_hits[i]), 1), "visits": int(m.rel_visits[i])})
 
 
 @app.route("/api/frame/<int:kf>.jpg")

@@ -24,6 +24,11 @@ replayed from.
 | `grid9` | Large-area grid, vision GAD with GNSS mostly off - **held out** | 2026-12-14 |
 | `grid10` | Large-area grid, first drive with hassel, GNSS on - **held out** | 2026-12-15 |
 | `grid11` | Large-area grid, part (steps 0-48), after the antenna reset - **held out** | 2026-12-15 |
+| `pool1` | Pool area obstacle approaches (three plant pots), runs 1 and 2 | 2026-12-19 |
+| `pool2` | Pool sweep, four passes, low sun | 2026-12-19 |
+| `pool3` | Both pool sweeps (pool2 + 12-20 morning) | 2026-12-19/20 |
+| `pool4` | pool3 + the 12-20 boundary approaches | 2026-12-19/20 |
+| `pooltest` | Third pool sweep, objects removed - **held out** (in no map, no reliability scoring) | 2026-12-20 |
 | `area1` | **grid3 + grid7**; frames filtered by `good_frame` (was called `grid37`) | built 2026-12-14 |
 
 - **gridN**: one drive session's recordings - one grid job, possibly split

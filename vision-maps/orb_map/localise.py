@@ -8,9 +8,13 @@ neighbour on cosine, as the map was built. Times each stage per frame
 (features, matching, pose) - run it on the robot's Pi for real figures.
 
 Usage: localise.py <map> [--data NAME | --rec NAME | --after/--before NAME | --job JOB] [--max-sigma M]
-                   [--every N] [--top-k K] [--threads T] [--onnx MODEL]
+                   [--every N] [--top-k K] [--threads T] [--onnx MODEL] [--log-landmarks]
+                   [--reliability FILE] [--min-rel R] [--top-n N] [--rank bound|mean]
   <map>: map folder; writes replay_<label>.json/.png there and adds the
-    result to its info.json.
+    result to its info.json. --log-landmarks also writes landmarks_<label>.npz,
+    the per-landmark seen / matched / inlier record that reliability.py scores.
+  --min-rel / --top-n: thin the map by reliability.py's scores - drop landmarks
+    below R, and/or match only the N most reliable landmarks in view per frame.
 """
 import argparse
 import json
@@ -34,13 +38,15 @@ MIN_INLIERS = 12
 XFEAT_MIN_COS = 0.82          # as xfeat_import.py's matching
 PX_SIGMA_FLOOR = 0.5          # pose_covariance: pixel noise at least this (px)
 PX_SIGMA_KEYPOINT = 1.0       # pose_covariance with the landmarks' map covariance: keypoint noise alone (px per axis)
+LOG_MAX_ANGLE_DEG = 45.0      # --log-landmarks: loose "should have been seen" test (ORB-SLAM's uses 60 deg); with 1.5 x
+LOG_RANGE_FACTOR = 1.5        # range it keeps 98 % of inliers (pool4, 2026-12-24); reliability.py tightens it
 XFEAT = Path.home() / "xfeat"
 
 
 class XFeatFrames:
     """XFeat on a frame and mutual-nearest matching to landmark descriptors."""
-    def __init__(self, top_k, threads, onnx=None):
-        self.onnx, self.torch, self.xf, self.top_k = None, None, None, top_k
+    def __init__(self, top_k, threads, onnx=None, scale=1.0):
+        self.onnx, self.torch, self.xf, self.top_k, self.scale = None, None, None, top_k, scale
         if onnx:          # no torch needed (the robot's services venv has none)
             from xfeat_onnx import XFeatOnnx
             self.onnx = XFeatOnnx(onnx, top_k, threads)
@@ -55,6 +61,8 @@ class XFeatFrames:
         img = cv2.imread(str(path))
         if img is None:
             return None, None
+        if self.scale != 1.0:          # a map built from shrunk keyframes (colmap/prepare.py --scale)
+            img = cv2.resize(img, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
         if self.onnx:
             return self.onnx.detect_and_compute(img)
         with self.torch.inference_mode():
@@ -78,28 +86,65 @@ class XFeatFrames:
         return list(zip(q[ok].tolist(), j[ok].tolist()))
 
     @staticmethod
-    def match_gated(kp, des, uv, radius, Dv):
-        """As match(), but each feature is compared only with the landmarks
-        the prior pose projects within that landmark's radius (px) of it;
-        mutual nearest within those pairs. With radii covering the whole
-        image it gives match()'s result."""
-        tree = cKDTree(uv)
-        near = tree.query_ball_point(kp, r=float(radius.max()))
-        n = np.fromiter((len(x) for x in near), int, len(near))
-        if n.sum() == 0:
+    def match_gated(kp, des, uv, radius, Dv, cell=32.0):
+        """Guided matching (ORB-SLAM's search by projection): each landmark
+        is compared only with the features within its own radius (px) of
+        where the prior pose projects it; mutual nearest (cosine >=
+        XFEAT_MIN_COS) within those pairs. With radii covering the whole
+        image it gives match()'s result.
+        Landmarks are grouped by the image cell they project into (near ones,
+        with large radii, in groups of their own); each group is one small
+        matrix product against the features inside its box grown by its
+        largest radius. Only pairs at or above the threshold can be accepted,
+        and a side whose best in-window partner is below it has no accepted
+        pair, so mutual nearest over the pairs above the threshold gives the
+        same matches: rows whose maximum is below it are skipped, the rest
+        tested against the exact window. Cost goes with the window area
+        (PRD test 34)."""
+        nl = len(uv)
+        kp32, uv32, r2 = kp.astype(np.float32), uv.astype(np.float32), (radius ** 2).astype(np.float32)
+        big = radius > 1.5 * np.median(radius)
+        c = np.floor(uv / cell).astype(np.int64)
+        c -= c.min(0)
+        key = (c[:, 1] * (c[:, 0].max() + 1) + c[:, 0]) * 2 + big
+        order = np.argsort(key, kind="stable")
+        ks = key[order]
+        starts = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
+        ends = np.r_[starts[1:], nl]
+        Ds, us, rs = Dv[order], uv32[order], radius[order]
+        rmax = np.maximum.reduceat(rs, starts)
+        x0 = np.minimum.reduceat(us[:, 0], starts) - rmax; x1 = np.maximum.reduceat(us[:, 0], starts) + rmax
+        y0 = np.minimum.reduceat(us[:, 1], starts) - rmax; y1 = np.maximum.reduceat(us[:, 1], starts) + rmax
+        ko = np.argsort(kp32[:, 0]); kx, ky = kp32[ko, 0], kp32[ko, 1]
+        a, b = np.searchsorted(kx, x0, "left"), np.searchsorted(kx, x1, "right")
+        Q, J = [], []
+        for g in range(len(starts)):
+            if b[g] == a[g]:
+                continue
+            sel = ko[a[g]:b[g]]
+            yy = ky[a[g]:b[g]]
+            sel = sel[(yy >= y0[g]) & (yy <= y1[g])]
+            if len(sel) == 0:
+                continue
+            S = Ds[starts[g]:ends[g]] @ des[sel].T
+            rows = np.flatnonzero(S.max(1) >= XFEAT_MIN_COS)
+            if len(rows) == 0:
+                continue
+            il, iq = np.nonzero(S[rows] >= XFEAT_MIN_COS)
+            Q.append(sel[iq]); J.append(order[starts[g] + rows[il]])
+        if not Q:
             return []
-        q = np.repeat(np.arange(len(kp)), n)
-        j = np.fromiter((i for x in near for i in x), int, n.sum())
-        keep = np.linalg.norm(kp[q] - uv[j], axis=1) <= radius[j]
+        q, j = np.concatenate(Q), np.concatenate(J)
+        d = kp32[q] - uv32[j]
+        keep = (d * d).sum(1) <= r2[j]
         q, j = q[keep], j[keep]
+        if len(q) == 0:
+            return []
         s = np.einsum("ij,ij->i", des[q], Dv[j])
-        best_q = np.full(len(kp), -1); best_j = np.full(len(Dv), -1)
-        o = np.lexsort((-s, q)); first = np.r_[True, q[o][1:] != q[o][:-1]]
-        best_q[q[o][first]] = o[first]                 # pair index of each feature's best landmark
-        o = np.lexsort((-s, j)); first = np.r_[True, j[o][1:] != j[o][:-1]]
-        best_j[j[o][first]] = o[first]                 # pair index of each landmark's best feature
-        k = best_q[best_q >= 0]
-        k = k[(best_j[j[k]] == k) & (s[k] >= XFEAT_MIN_COS)]
+        o = np.lexsort((-s, q)); fq = o[np.r_[True, q[o][1:] != q[o][:-1]]]    # each feature's best pair
+        o = np.lexsort((-s, j)); fj = o[np.r_[True, j[o][1:] != j[o][:-1]]]    # each landmark's best pair
+        best_j = np.full(nl, -1); best_j[j[fj]] = fj
+        k = fq[best_j[j[fq]] == fq]
         return list(zip(q[k].tolist(), j[k].tolist()))
 
 
@@ -183,13 +228,15 @@ def pose_covariance(X, xn, R_Cn, p, F, X_cov=None, px_sigma=None, px_floor=PX_SI
     return Hi @ M @ Hi, rms_px
 
 
-def locate(kp, P, K, D, xn_lim, p_prior, R_nC_prior, match_fn, max_range=MAX_RANGE_M, W=640, H=480):
+def locate(kp, P, K, D, xn_lim, p_prior, R_nC_prior, match_fn, max_range=MAX_RANGE_M, W=640, H=480, rank=None, top_n=None):
     """One frame's camera pose from its features, by vision alone. The prior
     (camera position, R_nC) only picks the landmarks that should be in
-    view; match_fn(idx, uv, Xc) pairs features with them ((feature, landmark
+    view (with rank and top_n, only the top_n highest-ranked of those);
+    match_fn(idx, uv, Xc) pairs features with them ((feature, landmark
     index) pairs); PnP RANSAC with no initial guess, then LM refinement on
     the inliers. Shared by the replay below and the live loop (live.py).
-    Returns a dict: candidates, matches, t_match/t_pose (s), and when solved
+    Returns a dict: candidates, matches, t_match/t_pose (s), cand/mm_all (the
+    candidate landmark indices and all matches, once matching has run), and when solved
     ok=True with inliers, p (camera position, map NED), R_Cn, hpr (vehicle
     heading/pitch/roll, deg - camera mounting from common.cfg_hpr_cb), and
     X/xn/inl (matched landmarks, normalised image points, inlier indices)."""
@@ -203,12 +250,14 @@ def locate(kp, P, K, D, xn_lim, p_prior, R_nC_prior, match_fn, max_range=MAX_RAN
         uv[front] = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
     vis = front & (uv[:, 0] > -VIEW_MARGIN_PX) & (uv[:, 0] < W + VIEW_MARGIN_PX) & (uv[:, 1] > -VIEW_MARGIN_PX) & (uv[:, 1] < H + VIEW_MARGIN_PX)
     idx = np.where(vis)[0]
+    if top_n and rank is not None and len(idx) > top_n:
+        idx = np.sort(idx[np.argpartition(-rank[idx], top_n - 1)[:top_n]])
     res["candidates"] = int(len(idx))
     if len(idx) < MIN_INLIERS:
         return res
     mm = match_fn(idx, uv, Xc)
     t2 = time.perf_counter()
-    res.update(matches=len(mm), t_match=t2 - t1)
+    res.update(matches=len(mm), t_match=t2 - t1, cand=idx, mm_all=mm)   # cand/mm_all: for --log-landmarks
     if len(mm) < MIN_INLIERS:
         return res
     pts2 = kp[[q for q, _ in mm]].astype(np.float32)
@@ -234,6 +283,65 @@ def locate(kp, P, K, D, xn_lim, p_prior, R_nC_prior, match_fn, max_range=MAX_RAN
     return res
 
 
+def viewing_geometry(m):
+    """Per landmark, from the map's own observations: mean viewing direction
+    (unit, camera -> landmark) and the nearest and furthest observing range (m)."""
+    P, lm, kf = m["points"].astype(np.float64), m["obs_landmark"], m["obs_kf"]
+    v = P[lm] - m["kf_p_cam"][kf]
+    rng = np.linalg.norm(v, axis=1)
+    s = np.zeros_like(P)
+    np.add.at(s, lm, v / np.maximum(rng, 1e-9)[:, None])
+    view_dir = s / np.maximum(np.linalg.norm(s, axis=1), 1e-9)[:, None]
+    r_min = np.full(len(P), np.inf); r_max = np.zeros(len(P))
+    np.minimum.at(r_min, lm, rng); np.maximum.at(r_max, lm, rng)
+    return view_dir, r_min, r_max
+
+
+def log_frame(lg, res, r, kp, K, D, P, full_idx, view_dir, r_min, r_max, cos_lim):
+    """--log-landmarks: this frame's candidates that pass the loose viewpoint test,
+    plus every matched landmark; flag 0 = should have been seen, not matched,
+    1 = matched but not an inlier, 2 = inlier. Ranges and angles from the INS
+    camera position; nn_px = distance from the landmark's projection with the
+    solved (vision) pose to the nearest detected feature (NaN if not solved) -
+    did the detector fire there at all. reliability.py applies the real rule."""
+    idx = res["cand"]
+    v = P[idx] - r["p_cam"]
+    rng = np.linalg.norm(v, axis=1)
+    cos = np.einsum("ij,ij->i", v, view_dir[idx]) / np.maximum(rng, 1e-9)
+    flag = np.zeros(len(P), np.uint8)
+    flag[[j for _, j in res["mm_all"]]] = 1
+    if res["ok"]:
+        flag[[res["mm"][i][1] for i in res["inl"]]] = 2
+    f = flag[idx]
+    keep = ((cos >= cos_lim) & (rng >= r_min[idx] / LOG_RANGE_FACTOR) & (rng <= r_max[idx] * LOG_RANGE_FACTOR)) | (f > 0)
+    herr = float(np.hypot(*(res["p"] - r["p_cam"])[:2])) if res["ok"] else np.nan
+    nn = np.full(int(keep.sum()), np.nan)
+    if res["ok"]:
+        Xc = (P[idx[keep]] - res["p"]) @ res["R_Cn"].T
+        front = Xc[:, 2] > 0.1
+        if front.any():
+            uv = cv2.projectPoints(Xc[front], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
+            nn[front] = cKDTree(kp).query(uv, k=1)[0]
+    lg["frame_rec"].append(r["rec"]); lg["frame_gps"].append(r["gps_s"])
+    lg["frame_ok"].append(bool(res["ok"])); lg["frame_herr"].append(herr); lg["count"].append(int(keep.sum()))
+    lg["lm"].append(full_idx[idx[keep]].astype(np.uint32))
+    lg["angle"].append(np.degrees(np.arccos(np.clip(cos[keep], -1, 1))).astype(np.float16))
+    lg["range"].append(rng[keep].astype(np.float16))
+    lg["flag"].append(f[keep])
+    lg["nn_px"].append(np.minimum(nn, 6e4).astype(np.float16))
+
+
+def save_landmark_log(lg, path):
+    """One npz per replay: per-frame arrays, and the landmark entries of all
+    frames concatenated (frame i's are count[i] long, in order)."""
+    cat = (lambda k, t: np.concatenate(lg[k]) if lg[k] else np.zeros(0, t))
+    np.savez_compressed(path, frame_rec=np.array(lg["frame_rec"]), frame_gps=np.array(lg["frame_gps"]),
+                        frame_ok=np.array(lg["frame_ok"]), frame_herr=np.array(lg["frame_herr"], np.float32),
+                        count=np.array(lg["count"], np.int32), lm=cat("lm", np.uint32), angle=cat("angle", np.float16),
+                        range=cat("range", np.float16), flag=cat("flag", np.uint8), nn_px=cat("nn_px", np.float16))
+    print(f"landmark log: {len(lg['count'])} frames, {sum(lg['count'])} entries -> {path.name}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("map")
@@ -250,28 +358,61 @@ def main():
     ap.add_argument("--gate-px", type=float, help="XFeat: compare each feature only with landmarks the INS pose projects within "
                     "GATE_PX + fx * GATE_POS / depth pixels of it (attitude and position allowance); default: all in view")
     ap.add_argument("--gate-pos", type=float, default=0.1, help="position uncertainty (m) for --gate-px (default 0.1)")
+    ap.add_argument("--gate-max", type=float, default=100.0, help="cap on the --gate-px search radius (px, default 100; near landmarks)")
     ap.add_argument("--prior-offset", type=float, nargs=3, metavar=("N", "E", "YAW_DEG"), default=(0.0, 0.0, 0.0),
                     help="offset the INS pose used to pick candidate landmarks (a drifted INS); errors are still against the INS")
     ap.add_argument("--max-range", type=float, default=MAX_RANGE_M, help=f"ignore landmarks further than this (m, default {MAX_RANGE_M:g})")
     ap.add_argument("--max-wz", type=float, default=bench.MAX_WZ,
                     help=f"skip frames turning faster than this (deg/s, default {bench.MAX_WZ:g}; GAD replays keep turns)")
     ap.add_argument("--onnx", type=Path, help="XFeat through ONNX Runtime with this model (xfeat_onnx.py); its name goes into the output label")
+    ap.add_argument("--reliability", type=Path, help="reliability scores for --min-rel / --top-n (default: the map's reliability.npz)")
+    ap.add_argument("--min-rel", type=float, help="use only landmarks with reliability at least this (never-tested ones dropped)")
+    ap.add_argument("--top-n", type=int, help="per frame, match only the N most reliable landmarks in view")
+    ap.add_argument("--rank", choices=("bound", "mean"), default="bound",
+                    help="--top-n order: bound = pessimistic score, never-tested last; mean = expected hit rate, never-tested at the map's typical rate")
+    ap.add_argument("--log-landmarks", action="store_true",
+                    help="also write landmarks_<label>.npz: per frame, the landmarks that should have been seen (in view, "
+                         f"within {LOG_MAX_ANGLE_DEG:g} deg of their mean viewing direction and {LOG_RANGE_FACTOR:g}x their "
+                         "observed range span) and every matched one, with angle, range and matched/inlier - for reliability.py")
     a = ap.parse_args()
     cv2.setNumThreads(1)
 
-    W, H = 640, 480
     d = bench.map_dir(a.map)
     m = np.load(d / "map.npz")
     K, D = bench.map_lens(m)
     F = K[0, 0]
-    print(f"lens: {'the map' if 'K' in m.files else 'calibration'}'s, fx {K[0, 0]:.2f} fy {K[1, 1]:.2f}")
+    # a map built from shrunk keyframes (colmap/prepare.py --scale) has its lens scaled too: frames are
+    # shrunk to match (focal refinement moves fx by ~1 %, so the ratio is rounded to eighths)
+    scale = F / bench.load_cal(0.5)[0][0, 0]
+    scale = 1.0 if abs(scale - 1) < 0.1 else round(scale * 8) / 8
+    W, H = round(640 * scale), round(480 * scale)
+    print(f"lens: {'the map' if 'K' in m.files else 'calibration'}'s, fx {K[0, 0]:.2f} fy {K[1, 1]:.2f}"
+          + (f"; frames shrunk to {W}x{H} (scale {scale:g})" if scale != 1.0 else ""))
+    if scale != 1.0 and a.onnx:
+        sys.exit("--onnx: the ONNX models are exported for 640x480; a scaled map needs its own export")
     use_xfeat = "xfeat_des" in m.files
     P, Dm = m["points"], (m["xfeat_des"].astype(np.float32) if use_xfeat else m["descriptors"])
+    keep = np.ones(len(P), bool)
     if a.max_sigma:
-        keep = m["sigma_max"] < a.max_sigma
-        P, Dm = P[keep], Dm[keep]
-    P_cov = m["cov"][keep] if a.max_sigma else m["cov"]
+        keep &= m["sigma_max"] < a.max_sigma
+    rank = None
+    if a.min_rel is not None or a.top_n:
+        a.reliability = a.reliability or d / "reliability.npz"
+        z = np.load(a.reliability)
+        rel = z["rel"]
+        if a.min_rel is not None:
+            keep &= rel >= a.min_rel                                        # NaN (never tested) fails
+        rank = (z["mean"] if a.rank == "mean" else np.nan_to_num(rel, nan=-1.0))[keep]
+        print(f"reliability {a.reliability.name}: min {a.min_rel}, top {a.top_n} per frame by {a.rank}")
+    P, Dm, P_cov = P[keep], Dm[keep], m["cov"][keep]
     print(f"{len(P)} landmarks in use")
+    full_idx = np.where(keep)[0]                                            # landmark row -> map.npz index
+    if a.log_landmarks:
+        view_dir, r_min, r_max = viewing_geometry(m)
+        view_dir, r_min, r_max = view_dir[full_idx], r_min[full_idx], r_max[full_idx]
+        cos_lim = np.cos(np.radians(LOG_MAX_ANGLE_DEG))
+        lg = {"frame_rec": [], "frame_gps": [], "frame_ok": [], "frame_herr": [], "count": [],
+              "lm": [], "angle": [], "range": [], "flag": [], "nn_px": []}
     names = {a.rec} if a.rec else (recordings_for_job(a.job) if a.job else None)
     if a.data:
         names = set(bench.DATASETS[a.data]["recordings"])
@@ -283,7 +424,7 @@ def main():
     rows = rows[::a.every][:a.limit]
     if use_xfeat:
         a.top_k = a.top_k or int(m["xfeat_top_k"])
-        xfeat = XFeatFrames(a.top_k, a.threads, a.onnx)
+        xfeat = XFeatFrames(a.top_k, a.threads, a.onnx, scale)
         print(f"XFeat top_k {a.top_k}, {a.threads} threads" + (f", ONNX {a.onnx.name}" if a.onnx else ", PyTorch"))
     else:
         orb = bench.orb_for(m)
@@ -318,7 +459,7 @@ def main():
         R_nC_prior = r["R_nC"] if not yaw_off else Rz_off @ r["R_nC"]
         if use_xfeat and a.gate_px is not None:
             def match_fn(idx, uv, Xc):
-                radius = a.gate_px + K[0, 0] * a.gate_pos / Xc[idx, 2]
+                radius = np.minimum(a.gate_px + K[0, 0] * a.gate_pos / Xc[idx, 2], a.gate_max)
                 return [(q, idx[j]) for q, j in XFeatFrames.match_gated(kp, des, uv[idx], radius, Dm[idx])]
         elif use_xfeat:
             def match_fn(idx, uv, Xc):
@@ -327,7 +468,9 @@ def main():
             def match_fn(idx, uv, Xc):
                 knn = bf.knnMatch(des, Dm[idx], k=2)
                 return [(x[0].queryIdx, idx[x[0].trainIdx]) for x in knn if len(x) == 2 and x[0].distance < RATIO * x[1].distance]
-        res = locate(kp, P, K, D, xn_lim, r["p_cam"] + p_off, R_nC_prior, match_fn, a.max_range, W, H)
+        res = locate(kp, P, K, D, xn_lim, r["p_cam"] + p_off, R_nC_prior, match_fn, a.max_range, W, H, rank, a.top_n)
+        if a.log_landmarks and "cand" in res:
+            log_frame(lg, res, r, kp, K, D, P, full_idx, view_dir, r_min, r_max, cos_lim)
         for k in ("candidates", "matches"):
             if k in res:
                 rec[k] = res[k]
@@ -390,13 +533,19 @@ def main():
         (f"_topk{a.top_k}" if use_xfeat and a.top_k != int(m["xfeat_top_k"]) else "") + \
         (f"_range{a.max_range:g}" if a.max_range != MAX_RANGE_M else "") + \
         (f"_gate{a.gate_px:g}+{a.gate_pos:g}m" if a.gate_px is not None else "") + \
+        (f"max{a.gate_max:g}" if a.gate_px is not None and a.gate_max != 100.0 else "") + \
         (f"_wz{a.max_wz:g}" if a.max_wz != bench.MAX_WZ else "") + \
+        (f"_{a.reliability.stem}" if a.reliability and a.reliability.name != "reliability.npz" else "") + \
+        (f"_rel{a.min_rel:g}" if a.min_rel is not None else "") + (f"_top{a.top_n}" if a.top_n else "") + \
+        ("_mean" if a.top_n and a.rank == "mean" else "") + \
         ("_prior{:+g},{:+g},{:+g}".format(*a.prior_offset) if any(a.prior_offset) else "")
     stem = d / f"replay_{label}"
     # not with_suffix: labels hold dots (sigma0.1, gate20+0.3m) and it would cut the name there
     with open(f"{stem}.json", "w") as f:
         json.dump(out, f)
     plot(out, f"{stem}.png")
+    if a.log_landmarks:
+        save_landmark_log(lg, d / f"landmarks_{label}.npz")
     summary = {"replay": label, "frames": len(out), "solved": len(ok), "landmarks_used": int(len(P)),
                "ms_per_frame_median": round(1000 * float(np.median(t_all))), "ms_per_stage_median": ms}
     if len(ok):

@@ -88,7 +88,19 @@ DATASETS = {
               "note": "pool3's sweeps + the 2026-12-20 boundary approaches (morning, partial cloud)"},
     "pool2": {"recordings": ["261219_150258", "261219_151157"],
               "note": "Pool sweep, four passes over the pool area, 2026-12-19 (low sun)"},
+    # The pool's held-out test: in no map and no reliability scoring. The only run that reaches the
+    # west end (E < -12 m) and north side (N > 6 m) of the pool area.
+    "pooltest": {"recordings": ["261220_145908"],
+                 "held_out": True,
+                 "note": "Third pool sweep, objects removed, 2026-12-20 afternoon; held out"},
 }
+
+
+def held_out_recordings():
+    """Recordings of the held-out data sets: test only - never in a map or in reliability scoring."""
+    return {r for d in DATASETS.values() if d.get("held_out") for r in d["recordings"]}
+
+
 # Combined data sets for maps of the large area (Ben, 2026-12-13): areaN, see glossary.md.
 # Only use with quality=True (tracks.py --quality), so frames with a doubtful INS or poor
 # light stay out.
