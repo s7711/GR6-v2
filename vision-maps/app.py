@@ -6,7 +6,9 @@ projected with the INS pose.
 
 Maps are folders under vision-maps/data/maps/<name>/: map.npz (triangulate.py
 output), info.json (how it was made, and a comment), cached colours, and
-reliability.npz if orb_map/reliability.py has scored the map.
+reliability.npz if orb_map/reliability.py has scored the map. A map made
+outside the robot's recordings (the phone walk, map pool-phone1) keeps its
+images in its own frames/ folder, with a lens per keyframe (kf_K, kf_D).
 Kept out of aruco on purpose: loading a map takes hundreds of MB, and the
 first colour pass is CPU-heavy - not for the live pose service. See
 vision-maps/vision-maps-prd.md.
@@ -46,7 +48,6 @@ from shared.web import register_pages, service_url, use_shared_static, use_share
 PAGES_DIR = HERE / "templates" / "pages"
 
 MAPS = common.DATA / "maps"
-W, H = 640, 480
 PROJECT_MAX_RANGE_M = 40.0
 
 app = Flask(__name__)
@@ -82,10 +83,15 @@ class Map:
         self.kf_R_nC, self.kf_p = z["kf_R_nC"], z["kf_p_cam"]
         self.K, self.D = common.map_lens(z)
         self.kf_p_ins = z["kf_p_ins"] if "kf_p_ins" in z.files else None   # maps with their own poses (COLMAP)
+        self.own_frames = MAPS / name / "frames"     # images kept with the map (not from robot recordings)
+        if not self.own_frames.is_dir():
+            self.own_frames = None
+        self.kf_K = z["kf_K"] if "kf_K" in z.files else None   # lens per keyframe (phone video vs stills)
+        self.kf_D = z["kf_D"] if "kf_D" in z.files else None
         # the detector the map was built with: ORB maps' features can be re-found here; COLMAP maps'
         # (SIFT, XFeat) can't, so the overlay shows only their observations
         steps = common.read_info(name).get("steps") or [{}]
-        self.detector = ("orb" if self.kf_p_ins is None
+        self.detector = ("orb" if self.kf_p_ins is None and self.own_frames is None
                          else steps[0].get("settings", {}).get("detector", "sift"))
         self.orb_scale = common.orb_scale_of(z)
         self.orb = common.orb_for(z)
@@ -109,7 +115,15 @@ class Map:
 
     def frame_path(self, kf):
         f = self.kf_file[kf]
-        return None if f is None else common.RECORDINGS / self.kf_rec[kf] / f
+        if f is None:
+            return None
+        return self.own_frames / f if self.own_frames else common.RECORDINGS / self.kf_rec[kf] / f
+
+    def lens(self, kf):
+        """(K, D) for one keyframe: its own if the map has a lens per keyframe."""
+        if self.kf_K is not None:
+            return self.kf_K[kf].astype(np.float64), self.kf_D[kf].astype(np.float64)
+        return self.K, self.D
 
     def _colours(self):
         """Mean RGB of a 3x3 patch at each landmark's observations; cached."""
@@ -126,7 +140,7 @@ class Map:
             if common.rb_swapped(self.kf_rec[kf]):
                 img = img[:, :, ::-1]
             img = cv2.blur(img, (3, 3))
-            xy = np.clip(np.round(self.obs_px[o]).astype(int), 0, [W - 1, H - 1])
+            xy = np.clip(np.round(self.obs_px[o]).astype(int), 0, [img.shape[1] - 1, img.shape[0] - 1])
             np.add.at(acc, self.obs_lm[o], img[xy[:, 1], xy[:, 0], ::-1])
             np.add.at(cnt, self.obs_lm[o], 1)
         col = (acc / np.maximum(cnt, 1)[:, None]).clip(0, 255).astype(np.uint8)
@@ -288,16 +302,18 @@ def api_overlay(kf):
         abort(404)
     g = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
     R_nC = m.kf_R_nC[kf]
+    K, D = m.lens(kf)
+    H_img, W_img = g.shape
     feats = None
     if m.detector == "orb":
-        kp, octv, _ = common.orb_features(m.orb, g, common.horizon_mask(g.shape, R_nC, m.K, m.D), m.orb_scale, compute=False)
+        kp, octv, _ = common.orb_features(m.orb, g, common.horizon_mask(g.shape, R_nC, K, D), m.orb_scale, compute=False)
         feats = [[round(float(x), 1), round(float(y), 1), int(o)] for (x, y), o in zip(kp, octv)]
     o = m.kf_obs[m.kf_starts[kf]:m.kf_starts[kf + 1]]
     Xc = (m.P - m.kf_p[kf]) @ R_nC              # landmarks in camera axes
-    front = common.in_view_cone(Xc, common.view_limits(m.K, m.D, W, H)) & (np.linalg.norm(Xc, axis=1) < PROJECT_MAX_RANGE_M)
+    front = common.in_view_cone(Xc, common.view_limits(K, D, W_img, H_img)) & (np.linalg.norm(Xc, axis=1) < PROJECT_MAX_RANGE_M)
     idx = np.where(front)[0]
-    uv = cv2.projectPoints(Xc[idx], np.zeros(3), np.zeros(3), m.K, m.D)[0].reshape(-1, 2) if len(idx) else np.zeros((0, 2))
-    inside = (uv[:, 0] >= 0) & (uv[:, 0] < W) & (uv[:, 1] >= 0) & (uv[:, 1] < H)
+    uv = cv2.projectPoints(Xc[idx], np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2) if len(idx) else np.zeros((0, 2))
+    inside = (uv[:, 0] >= 0) & (uv[:, 0] < W_img) & (uv[:, 1] >= 0) & (uv[:, 1] < H_img)
     proj = {int(i): uv[k].round(1).tolist() for k, (i, ok) in enumerate(zip(idx, inside)) if ok}
     observed = [{"lm": int(m.obs_lm[j]), "px": m.obs_px[j].round(1).tolist(), "err_px": round(float(m.obs_err[j]), 2),
                  "proj": proj.get(int(m.obs_lm[j]))} for j in o]

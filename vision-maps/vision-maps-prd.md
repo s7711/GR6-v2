@@ -80,7 +80,10 @@ Recovery (getting unstuck) and wheel slip are separate work.
   viewer caches colours from the pictures.
   - `data/maps/<name>/`: one folder per map: `tracks.npz`, `map.npz`,
     `info.json`, caches (`features.npz`, `colours.npy`) and replays
-    (`replay_<data>.json/.png`).
+    (`replay_<data>.json/.png`). A map whose pictures are not robot
+    recordings (the 2026-12-30 phone walk, `pool-phone1`) keeps them in
+    its own `frames/` folder, with a lens per keyframe (`kf_K`, `kf_D` in
+    map.npz); the Map page then shows them like any other keyframe.
   - `data/logs/`: build logs; `old_scripts/` holds the hand-written run
     scripts used before build.sh.
 
