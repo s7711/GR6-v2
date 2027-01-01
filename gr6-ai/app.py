@@ -56,7 +56,7 @@ register_pages(app, PAGES_DIR, index_slug="live")
 
 nav_client = FeedClient(cfg_all["services"]["oxts-nav"]["nav_feed_socket"], default={"nav": {}, "status": {}})
 drive_client = FeedClient(cfg_all["services"]["drive"]["drive_feed_socket"], default={})
-urls = {name: peer_url(name) for name in ("jobs", "navigate", "camera", "obstacle-geometry", "missions")
+urls = {name: peer_url(name) for name in ("jobs", "navigate", "camera", "obstacle-geometry", "missions", "manager")
         if name in cfg_all["services"]}
 robot = robot_io.Robot(urls, nav_client, drive_client, robot_io.Boundary.load(ROOT / cfg["boundary_file"]))
 
@@ -172,7 +172,7 @@ def api_incident_before_img(iid, name):
 def api_find():
     """Find the thing in a reference photo in a camera frame (finder.py, brief
     FIND.md). Multipart: reference (JPEG, required), frame (JPEG; the live
-    camera if left out), name (optional). Each call is kept in data/finds/."""
+    camera if left out), name and notes (optional). Each call is kept in data/finds/."""
     ref = request.files.get("reference")
     if ref is None:
         return jsonify({"ok": False, "reason": "no reference photo"}), 400
@@ -182,13 +182,14 @@ def api_find():
     if not frame_jpeg:
         return jsonify({"ok": False, "reason": "no camera frame"}), 503
     name = str(request.form.get("name") or "")[:100]
-    result = finder.find(brain.client(), cfg, ledger, FIND_MD.read_text(), ref_jpeg, frame_jpeg, name)
+    notes = str(request.form.get("notes") or "")[:500]
+    result = finder.find(brain.client(), cfg, ledger, FIND_MD.read_text(), ref_jpeg, frame_jpeg, name, notes)
     stamp = datetime.datetime.now().strftime("%y%m%d_%H%M%S_%f")[:-3]
     d = DATA_DIR / "finds" / stamp
     d.mkdir(parents=True, exist_ok=True)
     (d / "reference.jpg").write_bytes(ref_jpeg)
     (d / "frame.jpg").write_bytes(frame_jpeg)
-    (d / "answer.json").write_text(json.dumps({"name": name, **result}, indent=1))
+    (d / "answer.json").write_text(json.dumps({"name": name, "notes": notes, **result}, indent=1))
     return jsonify({**result, "id": stamp})
 
 

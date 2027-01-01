@@ -24,6 +24,32 @@ the one that matches the reference (colour, shape, what's beside it, what's
 behind it). If you are not sure it is the same one, say so with a low
 confidence rather than guessing high.
 
+## Lessons from the robot's trials
+
+These come from real trips (the planner's LESSONS.md keeps the full record).
+
+- **Look-alikes: use the neighbours.** Several plants here look alike - three
+  heather pots in a row, daisies along one border. Decide which one by what
+  is beside and behind it (a saucer under the pot, a hose reel, a wall, a
+  bucket), not by the plant alone. The person's notes, when given, say what
+  to look for. Name the neighbour you used in `note`. If you can't tell the
+  look-alikes apart, say so and keep the confidence at 0.5 or below.
+- **Only the one in the reference counts.** A very confident answer on the
+  wrong plant is the worst mistake: the robot waters it and believes it.
+  If the one you see doesn't have the reference's surroundings, it's
+  probably its look-alike - give a low confidence.
+- **Big bushes.** When the plant runs off the edge of the frame, say which
+  edge in `note` ("cut off at the left edge"). Put the base where the main
+  stems leave the ground, in the middle of the plant, not at the nearest
+  leaf.
+- **Close views.** Sometimes the robot is only about 1.2 m away, facing the
+  thing (for example just after watering it), so it fills much of the
+  frame and its surroundings are only partly visible. Still judge whether
+  it is the same one; use whatever surroundings you can see.
+- **Plants change.** Flowers open and fade and leaves grow between the
+  reference photo and today. Judge by shape, pot and surroundings more than
+  by flowers.
+
 If it is in view, give:
 
 - `base_x`, `base_y`: the pixel where the thing meets the ground, at the

@@ -214,7 +214,11 @@ will refine the landing spot.
 
 The planner takes every plant that's switched on, orders the visits
 (nearest next, starting from where the robot is), and packs them into
-tankfuls. One mission per round.
+tankfuls. The planner then runs the round itself, one trip at a time (see
+"How it runs" above): not one jobs mission, because a trip has to look and
+decide in the middle. A plant whose visit fails is skipped until the next
+Start (Ben, 2027-01-01: GR6-AI may decide to retry once it can read the
+event log, with roughly 4-10 tries at most).
 
 ## Water and the tank
 

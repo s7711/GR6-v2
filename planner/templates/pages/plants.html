@@ -28,6 +28,12 @@
           <input class="form-control" id="m-name" maxlength="60">
         </div>
         <div class="mb-3">
+          <label class="form-label" for="m-notes">How to tell it apart</label>
+          <textarea class="form-control" id="m-notes" rows="2" maxlength="300"
+            placeholder="e.g. the southern pot, on a black saucer, next to the hose reel"></textarea>
+          <div class="form-text">The robot's helper reads this when looking for it - mention what's next to it.</div>
+        </div>
+        <div class="mb-3">
           <div class="form-label">How much water</div>
           <div class="btn-group" role="group" id="m-amount">
             {% for a in amounts %}
@@ -106,6 +112,7 @@ function openModal(p) {
   document.getElementById("m-title").textContent = p.name;
   document.getElementById("m-photo").src = `/plants/${p.id}/photo.jpg`;
   document.getElementById("m-name").value = p.name;
+  document.getElementById("m-notes").value = p.notes || "";
   document.getElementById("m-on").checked = p.on;
   document.querySelectorAll("#m-amount input").forEach(r => r.checked = (+r.value === p.amount_l));
   const t = p.target || {};
@@ -126,6 +133,7 @@ document.getElementById("m-save").onclick = async () => {
   const amt = document.querySelector("#m-amount input:checked");
   await save(current.id, {
     name: document.getElementById("m-name").value,
+    notes: document.getElementById("m-notes").value,
     on: document.getElementById("m-on").checked,
     amount_l: amt ? +amt.value : current.amount_l,
   });

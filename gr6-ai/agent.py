@@ -32,6 +32,7 @@ POLL_S = 1.0
 JOB_WINDOW_S = 7200          # max_incidents_per_job counts incidents within this
 MAX_TOKENS = 8000
 WAIT_MAX_S = 120
+EVENTS_MAX_HOURS = 168       # recent_events looks back at most a week
 STEPS_AROUND = 6
 PLANNER_JOB_PREFIX = "planner "  # the planner's own jobs: it handles their failures itself (two controllers fight - 2026-12-28)             # job steps shown either side of the failed one
 
@@ -60,6 +61,12 @@ TOOLS = {
     "before_stop": _tool("before_stop", "Up to 3 camera frames from the last ~4 s before the job stopped, oldest "
                          "first: what the robot saw as it approached. Use it when the current view doesn't show "
                          "what stopped it (e.g. the object is now too close or beside the robot)."),
+    "recent_events": _tool("recent_events", "The robot's event log (the manager's Events page): jobs, trips and "
+                           "incidents with who started them and how they ended, nested, oldest first. Use it to see "
+                           "what has already been tried - e.g. how many times this plant or job has failed today. "
+                           "hours: how far back (1-168). contains: only entries mentioning this text (a plant or job "
+                           "name), with the sections they sit in; empty string for everything.",
+                           {"hours": {"type": "number"}, "contains": {"type": "string"}}, ["hours", "contains"]),
     "finish": _tool("finish", "End the incident. outcome: recovered (job running again or finished), gave_up (Ben needs "
                     "to help), nothing_to_do (tests, or nothing was wrong). report: a short note for Ben - what happened, "
                     "what you tried, what you saw, what he should do.",
@@ -402,6 +409,15 @@ class Agent:
             messages.append({"role": "user", "content": results})
         self._finish("gave_up", f"Ran out of turns ({max_actions + 5}) without finishing.")
 
+    def _recent_events(self, hours, contains=None):
+        """The event log for the recent_events tool (robot_io.events_text)."""
+        hours = max(1.0, min(EVENTS_MAX_HOURS, float(hours)))
+        now = datetime.datetime.now()
+        days = sorted({(now - datetime.timedelta(hours=h)).strftime("%y%m%d")
+                       for h in range(0, int(hours) + 24, 24)} | {now.strftime("%y%m%d")})
+        days = [d for d in days if d >= (now - datetime.timedelta(hours=hours)).strftime("%y%m%d")]
+        return robot_io.events_text([(d, self.robot.events(d)) for d in days], hours, (contains or "").strip() or None, now)
+
     def _do(self, name, args, turn, max_actions):
         self._last_images = []
         if name in MOVE_TOOLS:
@@ -429,6 +445,8 @@ class Agent:
                                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _b64(jpg)}}]
                 self._last_images = [f"before/{fr['file']}" for fr in picked]
                 return blocks, False
+            if name == "recent_events":
+                return [{"type": "text", "text": self._recent_events(args["hours"], args.get("contains"))}], False
             if name == "status":
                 return [{"type": "text", "text": self._status_text()}], False
             if name == "turn_to":

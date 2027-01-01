@@ -131,3 +131,41 @@ class StoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AfterCheckAndNotesTest(unittest.TestCase):
+    """2027-01-01: Haiku's after-photo check, plant notes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = PlantStore(Path(self.tmp.name))
+        self.p = self.store.create(JPEG, b"", {"name": "Daisy", "lat": "52", "lon": "-1", "heading_deg": "90"}, DEFAULTS, 2.0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_verdicts(self):
+        from robot_client import after_check
+        self.assertEqual(after_check({"ok": True, "in_view": True, "confidence": 0.9})["verdict"], "same")
+        self.assertEqual(after_check({"ok": True, "in_view": True, "confidence": 0.45})["verdict"], "unsure")
+        self.assertEqual(after_check({"ok": True, "in_view": True, "confidence": 0.1})["verdict"], "not_same")
+        self.assertEqual(after_check({"ok": True, "in_view": False, "confidence": 0.9})["verdict"], "not_same")
+        self.assertEqual(after_check({"ok": False, "reason": "daily spend limit"})["verdict"], "unchecked")
+        self.assertEqual(after_check(None)["verdict"], "unchecked")
+
+    def test_wrong_fix_not_used_until_marked_not_wrong(self):
+        pid = self.p["id"]
+        good = {"lat": 52.0, "lon": -1.0, "sigma_m": 0.05}
+        self.store.add_visit(pid, {"outcome": "watered"}, found=good)
+        bad = {"lat": 52.0001, "lon": -1.0, "sigma_m": 0.03}
+        p = self.store.add_visit(pid, {"outcome": "watered", "wrong_plant": True, "wrong_by": "Haiku after-photo check"},
+                                 found=bad, use_found=False)
+        self.assertEqual(p["found"]["lat"], 52.0)                 # the good fix is still the best guess
+        self.assertEqual(p["visits"][-1]["found"]["lat"], 52.0001)  # but the wrong one is kept in the history
+        p = self.store.mark_visit(pid, 1, False)                  # Ben: "Not wrong"
+        self.assertEqual(p["found"]["lat"], 52.0001)
+
+    def test_notes(self):
+        p = self.store.update(self.p["id"], {"notes": "  next to the hose reel  "})
+        self.assertEqual(p["notes"], "next to the hose reel")
+        self.assertEqual(len(self.store.update(self.p["id"], {"notes": "x" * 999})["notes"]), 300)

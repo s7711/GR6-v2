@@ -60,7 +60,7 @@ def _clean(ans, frame_size):
     return out
 
 
-def find(client, cfg, ledger, brief, reference_jpeg, frame_jpeg, name=""):
+def find(client, cfg, ledger, brief, reference_jpeg, frame_jpeg, name="", notes=""):
     """{"ok", "in_view", "base_x", "base_y", "box", "confidence", "note",
     "usd", "model", "frame_size"} or {"ok": False, "reason"}."""
     model = cfg.get("find_model", cfg["model"])
@@ -73,6 +73,8 @@ def find(client, cfg, ledger, brief, reference_jpeg, frame_jpeg, name=""):
     except Exception as e:
         return {"ok": False, "reason": f"bad image: {e}"}
     what = f' The person called it "{name}".' if name else ""
+    if notes:
+        what += f" Their notes on telling it apart: {notes}"
     content = [
         {"type": "text", "text": "Reference photo (the phone):" + what},
         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": ref_b64}},

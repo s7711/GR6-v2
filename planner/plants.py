@@ -87,6 +87,8 @@ class PlantStore:
             d["name"] = str(changes["name"]).strip()[:60] or d["name"]
         if "on" in changes:
             d["on"] = bool(changes["on"])
+        if "notes" in changes:        # how to tell it apart (neighbours) - Haiku sees them when finding it
+            d["notes"] = str(changes["notes"] or "").strip()[:300]
         if "amount_l" in changes:
             a = float(changes["amount_l"])
             if a not in AMOUNTS_L:
@@ -95,10 +97,12 @@ class PlantStore:
         self._save(p, d)
         return self._load(p)
 
-    def add_visit(self, pid: str, visit: dict, photo: bytes = None, found: dict = None) -> dict:
+    def add_visit(self, pid: str, visit: dict, photo: bytes = None, found: dict = None, use_found: bool = True) -> dict:
         """Append a visit (outcome, time, notes) and its after photo
         (visits/<stamp>.jpg); `found` - where the robot actually found the
-        target - replaces the phone's estimate for the next trip's route."""
+        target - replaces the phone's estimate for the next trip's route,
+        unless use_found is False (kept in the visit only: the after-photo
+        check said it was the wrong plant)."""
         p = self._path(pid)
         d = self._load(p)
         stamp = time.strftime("%y%m%d_%H%M%S")
@@ -109,7 +113,8 @@ class PlantStore:
             v["photo"] = f"{stamp}.jpg"
         if found:
             v["found"] = dict(found)          # every fix kept, for the plant's history
-            d["found"] = {**found, "time": v["time"]}
+            if use_found:
+                d["found"] = {**found, "time": v["time"]}
         d.setdefault("visits", []).append(v)
         self._save(p, d)
         return self._load(p)
@@ -208,7 +213,7 @@ def history(plant: dict, looks_dir: Path) -> dict:
         visits.append({"index": i, "time": v.get("time"), "outcome": v.get("outcome"), "why": v.get("why"),
                        "litres": v.get("litres"), "pumped": v.get("pumped"), "photo": v.get("photo"),
                        "park_heading_deg": v.get("park_heading_deg"), "sigma_m": f.get("sigma_m"),
-                       "wrong": _is_wrong(v)})
+                       "wrong": _is_wrong(v), "wrong_by": v.get("wrong_by"), "after_check": v.get("after_check")})
         if f.get("lat") is not None:
             positions.append({"kind": "fix", "lat": f["lat"], "lon": f["lon"], "sigma_m": f.get("sigma_m"),
                               "time": v.get("time"), "visit": i, "wrong": _is_wrong(v),

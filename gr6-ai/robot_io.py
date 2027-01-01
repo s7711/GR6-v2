@@ -103,7 +103,7 @@ def bearing_deg(a, b):
 
 class Robot:
     def __init__(self, urls: dict, nav_client, drive_client, boundary: Boundary):
-        self.urls = urls            # service name -> base URL (jobs, navigate, camera, obstacle-geometry)
+        self.urls = urls            # service name -> base URL (jobs, navigate, camera, obstacle-geometry, manager)
         self.nav = nav_client
         self.drive = drive_client
         self.boundary = boundary
@@ -130,6 +130,10 @@ class Robot:
         return {"n": round(float(n), 2), "e": round(float(e), 2), "heading_deg": round(nav["Heading"], 1),
                 "accuracy_m": None if na is None or ea is None else round(math.hypot(na, ea), 3),
                 "lat": lat, "lon": lon}
+
+    def events(self, day: str):
+        """One day's entries from the manager's event log (YYMMDD)."""
+        return self._get("manager", "/api/events", params={"day": day}).json().get("entries", [])
 
     def battery_v(self):
         return self.drive.latest().get("battery_voltage_v")
@@ -347,3 +351,71 @@ class Robot:
         if st.get("state") == "stopped_ok":
             return True, f"'{name}' ran to the end"
         return False, f"'{name}' {st.get('state')} again at step {(st.get('resume_point') or {}).get('step_index')}: {st.get('abort_reason')}"
+
+
+EVENTS_MAX_LINES = 80
+
+
+def events_text(entries_by_day, hours, contains=None, now=None):
+    """The event log as indented lines (sections nest under their parent,
+    as on the manager's Events page), oldest first: the last `hours` hours,
+    and if `contains` is given only entries mentioning it (case ignored)
+    plus the sections they sit in, so each line keeps its context. At most
+    EVENTS_MAX_LINES, the newest kept. `entries_by_day`: [(day, entries)]."""
+    import datetime
+    now = now or datetime.datetime.now()
+    since = now - datetime.timedelta(hours=hours)
+    rows = []
+    for _, entries in entries_by_day:
+        for e in entries:
+            try:
+                t = datetime.datetime.fromisoformat(e["t"])
+            except (KeyError, ValueError):
+                continue
+            if t >= since:
+                rows.append((t, e))
+    rows.sort(key=lambda r: (r[0], r[1].get("seq", 0)))
+    by_id = {e["id"]: e for _, e in rows if e.get("id") and e.get("kind") == "begin"}
+    ends = {e["id"]: e for _, e in rows if e.get("kind") == "end" and e.get("id")}
+
+    def depth(e):
+        d, p, seen = 0, e.get("parent"), set()
+        while p and p in by_id and p not in seen:
+            seen.add(p); d += 1; p = by_id[p].get("parent")
+        return d
+
+    keep = None
+    if contains:
+        c = contains.lower()
+        hit = [e for _, e in rows if c in " ".join(str(e.get(k) or "") for k in ("text", "outcome", "who", "source")).lower()]
+        keep = set()
+        for e in hit:
+            keep.add(id(e))
+            for x in (by_id.get(e.get("id")), ends.get(e.get("id"))):
+                if x is not None:
+                    keep.add(id(x))
+            p, seen = e.get("parent"), set()
+            while p and p in by_id and p not in seen:
+                seen.add(p); keep.add(id(by_id[p])); p = by_id[p].get("parent")
+    lines = []
+    for t, e in rows:
+        if keep is not None and id(e) not in keep:
+            continue
+        kind = e.get("kind")
+        if kind == "end":
+            start = by_id.get(e.get("id"))
+            what = (start or {}).get("text") or "section"
+            ok = "" if e.get("ok") is None else (" (ok)" if e.get("ok") else " (FAILED)")
+            body = f"end of '{what}': {e.get('outcome') or ''}{ok}"
+            d = depth(start) if start else depth(e)
+        else:
+            ok = "" if e.get("ok") is None else (" (ok)" if e.get("ok") else " (FAILED)")
+            body = f"{e.get('who') or '?'} [{e.get('source') or '?'}]: {e.get('text') or ''}{ok}"
+            d = depth(e)
+        lines.append(f"{t:%d %b %H:%M:%S} " + "  " * d + body)
+    if not lines:
+        return f"No events in the last {hours:g} h" + (f" mentioning '{contains}'." if contains else ".")
+    cut = len(lines) - EVENTS_MAX_LINES
+    if cut > 0:
+        lines = [f"({cut} older lines left out)"] + lines[cut:]
+    return "\n".join(lines)

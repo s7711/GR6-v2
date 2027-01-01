@@ -67,6 +67,7 @@ class Robot:
     def __init__(self, cfg):
         s = cfg["services"]
         self.urls = {n: peer_url(n) for n in ("navigate", "jobs", "camera", "gr6-ai", "planner") if n in s}
+        self.notes = ""                 # the plant being looked for: its notes (neighbours etc.), sent with every find
         self.nav = FeedClient(s["oxts-nav"]["nav_feed_socket"], default={"nav": {}, "status": {}})
         self.nav.start()
         ext = s["aruco"]["camera_extrinsics"]
@@ -121,7 +122,7 @@ class Robot:
         r = requests.post(self.urls["gr6-ai"] + "/api/find", timeout=120,
                           files={"reference": ("ref.jpg", reference_jpeg, "image/jpeg"),
                                  "frame": ("frame.jpg", frame_jpeg, "image/jpeg")},
-                          data={"name": name})
+                          data={"name": name, "notes": self.notes})
         return r.json()
 
     def look(self, reference_jpeg, name=""):
@@ -724,9 +725,31 @@ def _route(robot, tgt, log, approach=None):
     return ok, text
 
 
+AFTER_SAME_CONF = 0.6       # after-photo check: Haiku at least this sure it's the same plant -> "same"
+AFTER_WRONG_CONF = 0.3      # not in view, or below this -> "not_same" (the fix isn't used); between -> "unsure"
+
+
+def after_check(ans):
+    """Verdict on Haiku's find() answer for the after photo (the robot facing
+    the plant ~1.2 m away): {"verdict": same|unsure|not_same|unchecked,
+    "confidence", "note"}. Look-alike heather pots came back 0.35-0.6 when
+    right (LESSONS.md), so only a clear miss counts as the wrong plant."""
+    if not ans or not ans.get("ok"):
+        return {"verdict": "unchecked", "confidence": None, "note": (ans or {}).get("reason", "no answer")}
+    c = float(ans.get("confidence") or 0)
+    if not ans.get("in_view") or c < AFTER_WRONG_CONF:
+        v = "not_same"
+    elif c >= AFTER_SAME_CONF:
+        v = "same"
+    else:
+        v = "unsure"
+    return {"verdict": v, "confidence": round(c, 2), "note": ans.get("note", "")}
+
+
 def visit(robot, store, pid, pcfg):
     """Approach, water, face, photo; the visit goes in the plant's history."""
     plant = store.get(pid)
+    robot.notes = plant.get("notes", "")
     t = plant.get("found") or plant.get("target")
     ok, info = approach(robot, store.photo_path(pid).read_bytes(), plant.get("name", ""), pcfg["spout_landing_m"],
                         logger(HERE / "data" / "looks", pid),
@@ -764,17 +787,35 @@ def visit(robot, store, pid, pcfg):
         photo = robot.camera_jpeg()          # what it saw when it stopped
     g = info["target"]
     ok = st.get("state") == "stopped_ok"
-    store.add_visit(pid, {"outcome": "watered" if ok else "failed", "why": st.get("abort_reason"),
-                          "litres": float(plant.get("amount_l", 1.0)), "pumped": False,
-                          "park_heading_deg": round(info["park_heading"], 1),
-                          "park": [float(x) for x in info["park"]] if info.get("park") else None},
-                    photo=photo, found={"lat": g["lat"], "lon": g["lon"], "sigma_m": g["sigma_m"],
-                                        "height_m": float(g.get("height_m") or 0)})
+    check = None
+    if photo_step.get("file") and photo:
+        # Haiku compares the after photo with the reference (LESSONS.md: 12-29 Pool
+        # daisy 1 watered as daisy 3 - only the after photo showed it)
+        try:
+            check = after_check(robot.find(store.photo_path(pid).read_bytes(), photo, plant.get("name", "")))
+        except (requests.RequestException, ValueError) as e:
+            check = {"verdict": "unchecked", "note": f"check failed: {e}"}
+        print("AFTER CHECK", json.dumps(check), flush=True)
+    wrong = bool(check and check["verdict"] == "not_same")
+    visit_rec = {"outcome": "watered" if ok else "failed", "why": st.get("abort_reason"),
+                 "litres": float(plant.get("amount_l", 1.0)), "pumped": False,
+                 "park_heading_deg": round(info["park_heading"], 1),
+                 "park": [float(x) for x in info["park"]] if info.get("park") else None}
+    if check:
+        visit_rec["after_check"] = check
+    if wrong:
+        visit_rec["wrong_plant"] = True            # the History page's "Not wrong" button undoes it
+        visit_rec["wrong_by"] = "Haiku after-photo check"
+    store.add_visit(pid, visit_rec, photo=photo, use_found=not wrong,
+                    found={"lat": g["lat"], "lon": g["lon"], "sigma_m": g["sigma_m"],
+                           "height_m": float(g.get("height_m") or 0)})
     if "planner" in robot.urls:                  # the map's Plants layer shows the new fix
         try:
             requests.post(robot.urls["planner"] + "/api/publish", timeout=HTTP_TIMEOUT_S)
         except requests.RequestException as e:
             print("couldn't ask the planner to republish:", e, flush=True)
+    if wrong:
+        return False, "after photo: not the same plant - " + check.get("note", "")
     return ok, "watered" if ok else str(st.get("abort_reason"))
 
 
@@ -855,6 +896,7 @@ if __name__ == "__main__":
         pid = sys.argv[2]
         d = HERE / "data" / "plants" / pid
         plant = yaml.safe_load((d / "plant.yaml").read_text())
+        robot.notes = plant.get("notes", "")
         res = robot.look((d / "photo.jpg").read_bytes(), plant.get("name", ""))
         stamp = time.strftime("%y%m%d_%H%M%S")
         out = HERE / "data" / "looks"
@@ -870,11 +912,13 @@ if __name__ == "__main__":
     elif cmd == "search":
         d = HERE / "data" / "plants" / sys.argv[2]
         plant = yaml.safe_load((d / "plant.yaml").read_text())
+        robot.notes = plant.get("notes", "")
         res = search(robot, (d / "photo.jpg").read_bytes(), plant.get("name", ""), HERE / "data" / "looks")
         print("looks", res.get("looks"), "ground", res.get("ground"))
     elif cmd == "approach":
         d = HERE / "data" / "plants" / sys.argv[2]
         plant = yaml.safe_load((d / "plant.yaml").read_text())
+        robot.notes = plant.get("notes", "")
         landing = _cfg()["services"]["planner"]["spout_landing_m"]
         ok, info = approach(robot, (d / "photo.jpg").read_bytes(), plant.get("name", ""), landing,
                             logger(HERE / "data" / "looks"))
@@ -886,6 +930,7 @@ if __name__ == "__main__":
         import plants as plants_mod
         pl = plants_mod.PlantStore(HERE / "data").get(pid)
         t = pl.get("found") or pl["target"]
+        robot.notes = pl.get("notes", "")
         top = events.begin("planner-cli", WHO, f"looking at {plant_name(pid)} from all round")
         ok, text = step_event(BY, f"leaving the waterbutt for {plant_name(pid)}", leave_and_route, robot, pcfg, (t["lat"], t["lon"]))
         print("LEAVE+ROUTE", ok, text, flush=True)

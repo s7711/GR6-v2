@@ -138,10 +138,15 @@ function render() {
     const btn = v.sigma_m != null || v.wrong
       ? `<button class="btn btn-sm text-nowrap ${v.wrong ? "btn-outline-secondary" : "btn-outline-danger"}" data-wrong="${v.index}" data-set="${v.wrong ? 0 : 1}">${v.wrong ? "Not wrong" : "Wrong plant"}</button>` : "";
     const facts = [water, fix && `found to ${fix}`].filter(Boolean).join(" · ");
+    const ac = v.after_check;      // Haiku compared the after photo with the reference
+    const check = ac ? `<div class="small ${ac.verdict === "same" ? "text-success" : ac.verdict === "not_same" ? "text-danger" : "text-body-secondary"}">After-photo check: ${
+      {same: "same plant", unsure: "not sure", not_same: "not the same plant", unchecked: "not checked"}[ac.verdict] || esc(ac.verdict)}${
+      ac.confidence != null ? ` (${Math.round(ac.confidence * 100)}%)` : ""}${ac.note ? ` - ${esc(ac.note)}` : ""}${
+      v.wrong_by && v.wrong ? ` <span class="text-body-secondary">(marked wrong by Haiku)</span>` : ""}</div>` : "";
     return `<tr><td class="small text-nowrap">${shortWhen(v.time)}</td>
       <td><span class="badge ${badge}">${esc(v.wrong ? "wrong plant" : v.outcome)}</span>
         ${facts ? `<div class="small">${facts}</div>` : ""}
-        ${v.why ? `<div class="small text-body-secondary">${esc(v.why)}</div>` : ""}</td>
+        ${v.why ? `<div class="small text-body-secondary">${esc(v.why)}</div>` : ""}${check}</td>
       <td class="text-end">${photo}${btn ? `<div class="mt-1">${btn}</div>` : ""}</td></tr>`;
   }).join("");
 

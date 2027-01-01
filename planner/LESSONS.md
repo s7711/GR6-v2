@@ -37,6 +37,9 @@ position. The after photo showed it. Today's correct fixes were 0.13-0.81 m
 from the stored positions.
 Fixed: robot_client.lookalike - a fix more than 1.5 m from the stored position
 stops the visit before watering.
+Fixed (2027-01-01): robot_client.after_check - Haiku compares the after
+photo with the reference; a clear "not the same" marks the visit wrong
+plant and its fix is not used (History page: "Not wrong" undoes it).
 Do: always compare the after photo with the reference photo. Approach from a
 side where the look-alike is out of view (daisy 3: from the north, the small
 pot's side, rather than from the orange bucket, which puts daisy 1 in view).
@@ -68,6 +71,9 @@ all drop and the spread is narrow, survey again rather than water.
 Haiku is unsure which of the three heather pots is which (confidence 0.35-0.6)
 but gets it right when it uses the neighbours (the black-saucer pot, the hose
 reel). Pot 3 is the southern one, by the hose reel, on a black saucer.
+Fixed (2027-01-01): plants have notes ("How to tell it apart", Plants page),
+sent with every find; FIND.md tells Haiku to decide look-alikes by their
+neighbours and name the one it used.
 Do: describe neighbours in the plant notes; check Haiku's note names them.
 
 ## Getting there

@@ -84,6 +84,9 @@ About the obstacle detector:
 - wait(seconds): 5-120 s, e.g. to let the position settle.
 - resume_job(start_step): restart the aborted job from a step, and watch it
   for 20 s.
+- recent_events(hours, contains): the robot's event log - jobs, trips and
+  incidents, who started them and how they ended. contains narrows it to a
+  plant or job name (empty string for everything).
 - finish(outcome, report): end the incident.
 
 Every move goes through the robot's normal safety checks. When a move is
@@ -132,6 +135,20 @@ turn step before it). Check with look that the obstacle is behind you.
   accuracy is back under 0.3 m, resume; otherwise give up.
 - Anything else: look, think, try one sensible thing, and give up if it
   doesn't work.
+
+## Retry or give up (Ben, 2027-01-01)
+
+Before retrying something that has failed, check recent_events for the
+same job or plant (hours 24, contains its name). It tells you how many
+times it has already been tried today and how each try ended - including
+tries before this incident, by the planner, by Ben or by you earlier.
+
+Then decide. A few tries is sensible: roughly 4 to 10 attempts at the same
+thing in a day, fewer if they all failed the same way at the same place.
+Endless retries are not - if the log shows it has failed that often, or
+keeps failing in the same way, give up and say so in the report, with what
+the log showed. If you can't read the log, don't retry a plant visit:
+give up and leave it for the next Start.
 
 ## Finishing
 

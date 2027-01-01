@@ -73,6 +73,47 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(ledger_module.expiry_status("2027-06-01", datetime.date(2026, 12, 20))["level"], "ok")
 
 
+EVENTS = [
+    {"seq": 1, "t": "2027-01-01T09:00:00", "kind": "begin", "id": "a", "parent": None, "source": "planner", "who": "Ben", "text": "Start: water 2 plants"},
+    {"seq": 2, "t": "2027-01-01T09:05:00", "kind": "begin", "id": "b", "parent": "a", "source": "planner", "who": "Planner", "text": "Trip to Pool daisy 3"},
+    {"seq": 3, "t": "2027-01-01T09:09:00", "kind": "end", "id": "b", "source": "planner", "outcome": "stall cutoff", "ok": False},
+    {"seq": 4, "t": "2027-01-01T09:20:00", "kind": "note", "id": "c", "parent": "a", "source": "wheelspeed", "who": "User", "text": "wheelspeed GAD off"},
+    {"seq": 5, "t": "2027-01-01T09:30:00", "kind": "begin", "id": "d", "parent": "a", "source": "planner", "who": "Planner", "text": "Trip to Heather pot 1"},
+    {"seq": 6, "t": "2027-01-01T09:40:00", "kind": "end", "id": "d", "source": "planner", "outcome": "watered", "ok": True},
+]
+
+
+class EventsTextTest(unittest.TestCase):
+    NOW = datetime.datetime(2027, 1, 1, 10, 0)
+
+    def test_nested_and_ordered(self):
+        t = robot_io.events_text([("270101", EVENTS)], 24, None, self.NOW).splitlines()
+        self.assertEqual(len(t), 6)
+        self.assertIn("Ben [planner]: Start: water 2 plants", t[0])
+        self.assertTrue(t[1].split(" ", 3)[3].startswith("  Planner"))          # inside the Start section
+        self.assertIn("end of 'Trip to Pool daisy 3': stall cutoff (FAILED)", t[2])
+
+    def test_contains_keeps_context(self):
+        t = robot_io.events_text([("270101", EVENTS)], 24, "daisy 3", self.NOW)
+        self.assertIn("Start: water 2 plants", t)       # the section it sits in
+        self.assertIn("stall cutoff", t)                # its end
+        self.assertNotIn("Heather", t)
+        self.assertNotIn("wheelspeed", t)
+
+    def test_window_and_empty(self):
+        self.assertIn("Heather pot 1", robot_io.events_text([("270101", EVENTS)], 0.5, None, self.NOW))
+        self.assertNotIn("Start", robot_io.events_text([("270101", EVENTS)], 0.5, None, self.NOW))
+        self.assertEqual(robot_io.events_text([("270101", [])], 24, "x", self.NOW), "No events in the last 24 h mentioning 'x'.")
+
+    def test_long_logs_keep_the_newest(self):
+        many = [{"seq": i, "t": f"2027-01-01T09:{i // 60:02d}:{i % 60:02d}", "kind": "note", "id": f"n{i}", "parent": None,
+                 "source": "jobs", "who": "User", "text": f"note {i}"} for i in range(200)]
+        t = robot_io.events_text([("270101", many)], 24, None, self.NOW).splitlines()
+        self.assertEqual(len(t), robot_io.EVENTS_MAX_LINES + 1)
+        self.assertIn("120 older lines left out", t[0])
+        self.assertIn("note 199", t[-1])
+
+
 class FakeRobot:
     boundary = robot_io.Boundary(BOUNDARY)
 
@@ -88,6 +129,7 @@ class FakeRobot:
     def path_points(self, name): return [[0, 0], [0, 2]]
     def pose(self): return {"n": 0.0, "e": 0.0, "heading_deg": 90.0, "accuracy_m": 0.02, "lat": LAT0, "lon": LON0}
     def battery_v(self): return 13.1
+    def events(self, day): return EVENTS if day == '270101' else []
     def obstacle_stop(self): return {"enabled": False}
     def grid(self): return {"ahead_m": 0.45, "cells": [[0, 45, 1, 10]]}
     def camera_jpeg(self): return b"\xff\xd8fake\xff\xd9"
