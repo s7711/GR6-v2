@@ -2,9 +2,13 @@
 machine (~/share/GR6-v2), for looking at things the services write -
 pictures, notes, logs, maps - from a browser. Click a folder to open it,
 click a file to view it in the browser (pictures, text, JSON, PDFs), or
-use its download link. Never writes anything. See files-prd.md.
+use its download link. The one write: Upload puts files (e.g. a phone
+video) into the folder being looked at - never overwriting, never into a
+hidden folder. Never deletes or renames anything. See files-prd.md.
 """
 import mimetypes
+import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -22,6 +26,8 @@ MAX_ENTRIES = 5000          # a recording's frames/ folder holds ~10 000 picture
 # otherwise offer to save .jsonl, .yaml, .py, ...)
 TEXT_SUFFIXES = {".txt", ".md", ".py", ".js", ".css", ".html", ".sh", ".yaml", ".yml", ".json", ".jsonl",
                  ".log", ".csv", ".cfg", ".ini", ".toml", ".service", ".example", ".conf"}
+KEEP_FREE = 5 * 1024 ** 3   # an upload that would leave less than this free on the disk is refused
+CHUNK = 1 << 20
 
 app = Flask(__name__)
 use_shared_templates(app)
@@ -99,6 +105,57 @@ def raw(rel):
         mime = "text/plain"     # show the source, don't run another app's page here
     return send_file(p, mimetype=mime or "application/octet-stream", as_attachment=download,
                      download_name=p.name, conditional=True)
+
+
+def free_name(d: Path, name: str) -> Path:
+    """d/name, or d/name_1.ext, name_2.ext ... if that's taken - an upload never overwrites."""
+    p = d / name
+    stem, suffix = p.stem, p.suffix
+    i = 1
+    while p.exists() or (d / f".{p.name}.part").exists():
+        p = d / f"{stem}_{i}{suffix}"
+        i += 1
+    return p
+
+
+@app.post("/api/upload")
+def api_upload():
+    """Raw body = one file's bytes, ?path=<folder>&name=<file name>. Written
+    as a hidden .part file (not listed) and renamed when complete."""
+    rel = (request.args.get("path", "") or "").strip("/")
+    if any(part.startswith(".") for part in rel.split("/") if part):
+        abort(403)                                   # not into .git or other hidden folders
+    d = resolve(rel)
+    if not d.is_dir():
+        abort(400)
+    name = Path(request.args.get("name", "")).name
+    name = re.sub(r"[^A-Za-z0-9._ ()+-]", "_", name).strip()
+    if not name or name.startswith("."):
+        return jsonify(error="bad file name"), 400
+    length = request.content_length
+    if length is None:
+        return jsonify(error="no Content-Length"), 411
+    if shutil.disk_usage(d).free - length < KEEP_FREE:
+        return jsonify(error=f"not enough disk space (keeps {KEEP_FREE // 1024 ** 3} GB free)"), 507
+    dest = free_name(d, name)
+    part = d / f".{dest.name}.part"
+    left = length
+    try:
+        with open(part, "wb") as f:
+            while left > 0:
+                chunk = request.stream.read(min(left, CHUNK))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        return jsonify(error=str(e)), 500
+    if left:
+        part.unlink(missing_ok=True)
+        return jsonify(error="upload incomplete"), 400
+    part.rename(dest)
+    return jsonify(name=dest.name, size=length)
 
 
 if __name__ == "__main__":

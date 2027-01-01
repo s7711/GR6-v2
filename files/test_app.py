@@ -66,5 +66,41 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(self.c.get("/raw/a/nope.txt").status_code, 404)
 
 
+    def up(self, path, name, data=b"video bytes"):
+        return self.c.post("/api/upload", query_string={"path": path, "name": name}, data=data)
+
+    def test_upload_into_the_folder_never_overwrites(self):
+        root = files_app.ROOT
+        r = self.up("a", "notes.txt", b"new")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["name"], "notes_1.txt")
+        self.assertEqual((root / "a" / "notes.txt").read_text(), "hello")      # the old one is untouched
+        self.assertEqual((root / "a" / "notes_1.txt").read_text(), "new")
+        self.assertEqual(self.up("", "walk.mp4").get_json()["name"], "walk.mp4")   # the root folder too
+        self.assertFalse(any(p.name.endswith(".part") for p in root.rglob("*")))
+
+    def test_upload_name_is_only_a_name(self):
+        r = self.up("a", "../../evil.txt")
+        self.assertEqual(r.get_json()["name"], "evil.txt")
+        self.assertTrue((files_app.ROOT / "a" / "evil.txt").exists())
+        self.assertEqual(self.up("a", ".bashrc").status_code, 400)
+
+    def test_upload_refuses_hidden_outside_and_missing_folders(self):
+        self.assertEqual(self.up(".git", "x.txt").status_code, 403)
+        self.assertIn(self.up("..", "x.txt").status_code, (403, 404))
+        self.assertEqual(self.up("a/../..", "x.txt").status_code, 403)
+        self.assertEqual(self.up("nope", "x.txt").status_code, 404)
+        self.assertEqual(self.up("a/notes.txt", "x.txt").status_code, 400)
+        self.assertFalse((files_app.ROOT / ".git" / "x.txt").exists())
+
+    def test_upload_refused_when_the_disk_would_get_too_full(self):
+        old, files_app.KEEP_FREE = files_app.KEEP_FREE, 1 << 62
+        try:
+            self.assertEqual(self.up("a", "big.mp4").status_code, 507)
+        finally:
+            files_app.KEEP_FREE = old
+        self.assertFalse((files_app.ROOT / "a" / "big.mp4").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

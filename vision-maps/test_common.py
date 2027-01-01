@@ -93,5 +93,10 @@ class LoadRowsTest(unittest.TestCase):
         self.assertEqual(len(common.load_rows(self.dir)), 5)
 
 
+class TestRbSwapped(unittest.TestCase):
+    def test_phone_walk_frames_not_swapped(self):
+        self.assertIs(common.rb_swapped("phone-walk-261231"), False)
+
+
 if __name__ == "__main__":
     unittest.main()

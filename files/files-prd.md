@@ -21,7 +21,18 @@ files on the robot from his desktop (that time: a bird's-eye picture in
   latter aren't listed).
 - A folder lists at most 5000 entries (a recording's `frames/` holds
   ~10 000 pictures) and says how many there are in all.
-- Never writes, deletes or renames anything. LAN only, like every other
+- **Upload** (added 2026-12-31, for phone videos of a new area): the
+  button beside the item count sends files into the folder being looked
+  at, one at a time with a progress bar (`POST /api/upload?path=&name=`,
+  the file as the raw body, so multi-GB videos stream to disk). A file is
+  written as a hidden `.<name>.part` and renamed when complete, so a
+  half-upload is never listed. It never overwrites (a clash becomes
+  `name_1.ext`, `name_2.ext` ...), only the file's own name is used
+  (`../x` becomes `x`; names starting with a dot are refused), hidden
+  folders such as `.git` are refused, and an upload that would leave less
+  than 5 GB free on the disk is refused. Phone walks go in
+  `vision-maps/data/phone-walks/` (private, not in git).
+- Never deletes or renames anything. LAN only, like every other
   service: it can show private data (recordings, config.yaml), which is
   why it is not exposed beyond the robot's network.
 

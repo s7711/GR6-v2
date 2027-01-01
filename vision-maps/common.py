@@ -364,8 +364,11 @@ def rb_swapped(rec) -> bool:
     """True if a recording's frames have red and blue swapped: everything
     recorded before the recorder fix of 2026-12-06 (see recorder/frames.py).
     ORB works on greyscale, so maps are only slightly affected; this is
-    for showing true colours."""
+    for showing true colours. Phone walks (kf_rec "phone-walk-...", frames
+    kept in the map's own frames/ folder) were never swapped."""
     rec = str(rec)
+    if rec.startswith("phone-walk"):
+        return False
     if rec not in _swapped:
         try:
             meta = json.loads((RECORDINGS / rec / "meta.json").read_text())

@@ -89,6 +89,7 @@ def main():
                 out = xf.detectAndCompute(cv2.imread(str(ws / "images" / name)), top_k=a.top_k)[0]
                 kp = out["keypoints"].numpy().astype(np.float32)          # OpenCV pixel convention
                 des = out["descriptors"].numpy().astype(np.float16)       # unit length, 64
+                cache.parent.mkdir(parents=True, exist_ok=True)    # images in sub-folders (camera per folder)
                 np.savez(cache, kp=kp, des=des)
             feats[name] = (kp, torch.from_numpy(des.astype(np.float32)))
             k = (kp + 0.5).astype(np.float32)                             # COLMAP: pixel centres at +0.5
