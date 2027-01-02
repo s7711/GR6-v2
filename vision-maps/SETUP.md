@@ -122,6 +122,18 @@ From the robot, in `vision-maps/remote/`:
 - The build machine needs `python` paths that differ from the robot's:
   `build.sh` falls back to `~/venv-torch` when the repo venv isn't there.
 
+## Phone-walk maps
+
+`phone/build.sh <walk> <map>` on the build machine (needs `~/venv-colmap4`,
+so not the robot): see [phone/README.md](phone/README.md). Put the walk in
+`data/phone-walks/<walk>/` there (videos, `stills/`, `gps-stills/`,
+`walk.json`), and copy `data/maps/<map>` and `data/layers/map-<map>` to the
+robot afterwards. On nilsen (8 cores) the pool walk (2 videos, 1128
+pictures) took 2 h 40 min with GLOMAP trusted: frames 5 min, XFeat 41,
+verification 54, GLOMAP twice 12, robot anchor 50 (every 4th frame located
+in the robot map). The front walk (1261 pictures) failed the GLOMAP
+checks and took 5 h with the incremental fallback (2 h 42 min of it).
+
 ## Rough timings (grid1: 921 keyframes, 16,518 pairs)
 
 | Step | Robot (Pi 4) | Build machine (Ryzen 5 3500U) |

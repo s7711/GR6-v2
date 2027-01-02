@@ -86,6 +86,14 @@ Recovery (getting unstuck) and wheel slip are separate work.
     map.npz); the Map page then shows them like any other keyframe.
   - `data/logs/`: build logs; `old_scripts/` holds the hand-written run
     scripts used before build.sh.
+  - `data/phone-walks/<walk>/`: phone walk videos and photos with a
+    `walk.json` (how to anchor it, laser distances); `data/phone/<map>/`:
+    their build workspaces.
+- `phone/`: phone-walk maps (the 2026-12-30/31 process as one command,
+  `phone/build.sh <walk> <map>`; see [phone/README.md](phone/README.md)):
+  sharpest frame per 0.5 s, XFeat, GLOMAP twice with the incremental
+  mapper as fallback, anchored to a robot map or to GPS photos + laser
+  distances, written as a map folder and a viewer layer.
 
 ## Map names and history (agreed with Ben, 2026-12-06)
 
